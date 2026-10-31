@@ -142,6 +142,25 @@ final class UsageFetchingTests: XCTestCase {
         XCTAssertEqual(snapshot.fableWeeklyResetsAt, Date(timeIntervalSince1970: 1_789_732_800))
     }
 
+    /// The shape of a real reply for an account with no 5-hour limit, with microsecond reset times.
+    func testParsesAnAccountWithNoFiveHourLimit() throws {
+        let snapshot = try UsageParser.parse(Data("""
+        {"five_hour":null,
+         "seven_day":{"utilization":9.0,"resets_at":"2026-09-18T12:00:00.718238+00:00"},
+         "limits":[
+          {"kind":"weekly_all","group":"weekly","percent":9,"resets_at":"2026-09-18T12:00:00.718238+00:00",
+           "scope":null,"severity":"normal","is_active":true},
+          {"kind":"weekly_scoped","group":"weekly","percent":8,"resets_at":"2026-09-18T12:00:00.718379+00:00",
+           "scope":{"model":{"display_name":"Fable"}},"severity":"normal","is_active":false}]}
+        """.utf8), now: now)
+        XCTAssertNil(snapshot.fiveHourPercent)
+        XCTAssertNil(snapshot.fiveHourResetsAt)
+        XCTAssertEqual(snapshot.weeklyPercent, 9)
+        XCTAssertEqual(snapshot.fableWeeklyPercent, 8)
+        XCTAssertEqual(try XCTUnwrap(snapshot.weeklyResetsAt).timeIntervalSince1970, 1_789_732_800.7, accuracy: 0.1)
+        XCTAssertEqual(try XCTUnwrap(snapshot.fableWeeklyResetsAt).timeIntervalSince1970, 1_789_732_800.7, accuracy: 0.1)
+    }
+
     func testFableModelNameMatchesCaseInsensitively() throws {
         let snapshot = try UsageParser.parse(Data("""
         {"limits":[{"kind":"weekly_scoped","percent":0,"scope":{"model":{"display_name":"fable 5.1"}}}]}

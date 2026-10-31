@@ -1,6 +1,6 @@
 # Claude Usage Tool
 
-A macOS menu bar app, desktop widget, and dashboard that show how much of your Claude plan limits you've used: the 5-hour session, the weekly limit, and model-specific weekly limits such as Fable.
+A macOS menu bar app, desktop widget, and dashboard that show how much of your Claude plan limits you've used: the 5-hour session on plans that have one, the weekly limit, and model-specific weekly limits such as Fable.
 
 ![macOS](https://img.shields.io/badge/macOS-15.0+-blue)
 ![License](https://img.shields.io/badge/License-MIT-green)

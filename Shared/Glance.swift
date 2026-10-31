@@ -27,9 +27,29 @@ enum LimitKind: String, CaseIterable, Codable, Sendable {
         case .fableWeekly: return "Weekly · Fable"
         }
     }
+
+    /// The limits to draw. Before there's a reading to go on, that's the two every plan has shown so far.
+    static func visible(in snapshot: UsageSnapshot?) -> [LimitKind] {
+        let reported = snapshot?.reportedLimits ?? []
+        return reported.isEmpty ? [.fiveHour, .weekly] : reported
+    }
 }
 
 extension UsageSnapshot {
+    /// The limits this account has right now, in display order. The service sends null for one that doesn't apply,
+    /// such as the 5-hour limit on a verified Ultra plan. A limit with a reset time but an unreadable percent stays,
+    /// so it can't vanish at the moment it matters most.
+    var reportedLimits: [LimitKind] {
+        LimitKind.allCases.filter { percent(for: $0) != nil || resetsAt(for: $0) != nil }
+    }
+
+    /// Says why the 5-hour limit is gone, so it doesn't look like the app lost it.
+    var missingLimitNote: String? {
+        let limits = reportedLimits
+        guard !limits.isEmpty, !limits.contains(.fiveHour) else { return nil }
+        return "Claude isn't reporting a 5-hour limit for this account."
+    }
+
     func percent(for limit: LimitKind) -> Double? {
         switch limit {
         case .fiveHour: return fiveHourPercent
@@ -184,7 +204,8 @@ struct Headline: Equatable, Sendable {
     }
 
     /// "Closest to full" picks the highest reported percentage among windows that haven't reset yet; ties go to
-    /// the earlier limit in display order. That is not a forecast of which limit you'll hit first.
+    /// the earlier limit in display order. That is not a forecast of which limit you'll hit first. A chosen limit
+    /// the account doesn't have falls back to the same choice, so the menu bar never sits on a dash.
     static func make(for snapshot: UsageSnapshot?, metric: MenuBarMetric, now: Date = Date(),
                      warningAt: Double = hiddenWarningThreshold) -> Headline {
         let empty = Headline(limit: nil, text: "—", hiddenWarningLimits: [], awaitingReset: false, warningAt: warningAt)
@@ -192,7 +213,7 @@ struct Headline: Equatable, Sendable {
         let reported = LimitKind.allCases.compactMap { kind in snapshot.percent(for: kind).map { (kind, $0) } }
         let current = reported.filter { !ResetBoundary.isAwaitingReset(snapshot.resetsAt(for: $0.0), now: now) }
         let shown: LimitKind?
-        if let fixed = metric.limit {
+        if let fixed = metric.limit, snapshot.reportedLimits.contains(fixed) {
             shown = fixed
         } else {
             shown = highest(current.isEmpty ? reported : current)

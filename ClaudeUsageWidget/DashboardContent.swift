@@ -58,9 +58,12 @@ struct DashboardContent: View {
         snapshot?.fableWeeklyPercent != nil || samples.contains { $0.fable != nil }
     }
 
-    /// The limits with a card: the 5-hour and weekly limits, plus Fable when the service reports it.
-    private var visibleLimits: [LimitKind] {
-        LimitKind.allCases.filter { $0 != .fableWeekly || snapshot?.fableWeeklyPercent != nil }
+    /// The limits with a card: the ones this account has.
+    private var visibleLimits: [LimitKind] { LimitKind.visible(in: snapshot) }
+
+    /// The last 24 hours of 5-hour readings stay on screen for a while after the limit goes away.
+    private var showsFiveHourCard: Bool {
+        visibleLimits.contains(.fiveHour) || !UsageHistoryAnalysis.recentFiveHour(samples, now: now).isEmpty
     }
 
     var body: some View {
@@ -95,6 +98,11 @@ struct DashboardContent: View {
                         }
                     }
                 }
+                if let note = snapshot?.missingLimitNote {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 ForecastCard(rows: visibleLimits.map { kind in
                     ForecastRow.make(outcomes[kind] ?? .unavailable, kind: kind, now: now, calendar: calendar)
                 }, palette: palette)
@@ -102,7 +110,9 @@ struct DashboardContent: View {
             dailyCard(days: days)
             HStack(alignment: .top, spacing: 18) {
                 thisWeekCard(forecasts: outcomes)
-                fiveHourCard
+                if showsFiveHourCard {
+                    fiveHourCard
+                }
             }
             rhythmCard
             footer
@@ -187,7 +197,8 @@ struct DashboardContent: View {
                 DailyUsageChart(days: days, showFable: hasFable, calendar: calendar, palette: palette,
                                 resets: UsageHistoryAnalysis.weeklyResets(samples, from: days.first?.day ?? now, to: now))
                     .frame(height: 230)
-                DailyStats(days: days, showFable: hasFable, firstReading: samples.first?.at, rangeStart: days.first?.day)
+                DailyStats(days: days, showFable: hasFable, showFiveHour: visibleLimits.contains(.fiveHour),
+                           firstReading: samples.first?.at, rangeStart: days.first?.day)
             }
         }
     }
@@ -515,6 +526,8 @@ struct EmptyHistory: View {
 struct DailyStats: View {
     let days: [DailyUsage]
     let showFable: Bool
+    /// Off once the account has no 5-hour limit, unless sessions in the range still count toward the total.
+    var showFiveHour = true
     let firstReading: Date?
     let rangeStart: Date?
 
@@ -531,7 +544,9 @@ struct DailyStats: View {
                 if showFable {
                     Stat(title: "Fable used", value: String(format: "%.0f pts", days.map(\.fablePoints).reduce(0, +)))
                 }
-                Stat(title: "5-hour sessions at 90%+", value: "\(sessions)")
+                if showFiveHour || sessions > 0 {
+                    Stat(title: "5-hour sessions at 90%+", value: "\(sessions)")
+                }
             }
             if let firstReading, let rangeStart, firstReading > rangeStart {
                 Text("History started \(firstReading.formatted(date: .abbreviated, time: .omitted)); earlier days have no readings. Usage from while the app was closed counts on the next day it ran.")

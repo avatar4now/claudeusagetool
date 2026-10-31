@@ -36,10 +36,17 @@ struct AppearanceSettingsContent: View {
                 ThemePicker(selection: $appearance.theme)
             }
 
-            Section("Menu bar") {
+            Section {
                 MenuBarStylePicker(appearance: $appearance, snapshot: shown, metric: metric, now: now)
                 Picker("Limit to show", selection: $metric) {
                     ForEach(MenuBarMetric.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+            } header: {
+                Text("Menu bar")
+            } footer: {
+                if let limit = metric.limit, !shown.reportedLimits.contains(limit) {
+                    Text("Your account doesn't have this limit right now, so the menu bar shows the one closest to full.")
+                        .foregroundStyle(.secondary)
                 }
             }
 

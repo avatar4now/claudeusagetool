@@ -34,6 +34,9 @@ struct ClaudeUsageEntry: TimelineEntry {
         LimitDisplay.make(kind, snapshot: snapshot, now: date, isStale: isStale, appearance: appearance)
     }
 
+    /// The limits this account has, ready to draw. Never empty.
+    var limits: [LimitDisplay] { LimitKind.visible(in: snapshot).map(display) }
+
     /// The limit closest to full, for the small widget's big number.
     var headline: Headline {
         Headline.make(for: snapshot, metric: .auto, now: date, warningAt: Double(appearance.redAt))
@@ -225,6 +228,35 @@ struct ClaudeUsageProvider: TimelineProvider {
 
 // UsageProgressBar, UsageRingTrack, and LimitDisplay's text and color live in Shared/, so the menu bar matches.
 
+extension LimitKind {
+    /// The label over a bar in the small and medium widgets.
+    var widgetTitle: String {
+        switch self {
+        case .fiveHour: return "5h Session"
+        case .weekly: return "Weekly"
+        case .fableWeekly: return "Fable weekly"
+        }
+    }
+
+    /// The label on a card in the large widget.
+    var cardTitle: String {
+        switch self {
+        case .fiveHour: return "5-Hour Session"
+        case .weekly: return "Weekly Usage"
+        case .fableWeekly: return "Fable Weekly"
+        }
+    }
+
+    /// The short name in front of a reset time, and under a number in the large widget.
+    var resetLabel: String {
+        switch self {
+        case .fiveHour: return "5h"
+        case .weekly: return "Weekly"
+        case .fableWeekly: return "Fable"
+        }
+    }
+}
+
 /// The bottom line: a problem, a stale warning, or (when all is well) the given text.
 struct StatusLine: View {
     let entry: ClaudeUsageEntry
@@ -357,9 +389,7 @@ struct ClaudeUsageSmallView: View {
         if entry.snapshot == nil {
             ProblemView(message: entry.notice ?? "No usage yet.", style: .small, cause: entry.cause)
         } else {
-            let fiveHour = entry.display(.fiveHour)
-            let weekly = entry.display(.weekly)
-            let fable = entry.display(.fableWeekly)
+            let limits = entry.limits
             // The big number is the limit closest to full, labeled with which limit it is (for example "F 94%").
             let headline = entry.headline
             let headlineDisplay = headline.limit.map { entry.display($0) }
@@ -375,14 +405,14 @@ struct ClaudeUsageSmallView: View {
                         .minimumScaleFactor(0.7)
                 }
 
-                SmallBar(title: "5h Session", display: fiveHour, height: 5)
-                SmallBar(title: "Weekly", display: weekly, height: 5)
-                if fable.percent != nil {
-                    SmallBar(title: "Fable weekly", display: fable, height: 5)
+                ForEach(limits, id: \.kind) { limit in
+                    SmallBar(title: limit.kind.widgetTitle, display: limit, height: 5)
                 }
 
                 Spacer(minLength: 0)
-                StatusLine(entry: entry, normalText: fiveHour.resetText.map { "5h: " + $0 }, size: 9)
+                StatusLine(entry: entry, normalText: limits.first.flatMap { first in
+                    first.resetText.map { "\(first.kind.resetLabel): \($0)" }
+                }, size: 9)
             }
             .opacity(entry.isStale ? 0.75 : 1)
             .padding(12)
@@ -415,15 +445,15 @@ struct ClaudeUsageMediumView: View {
         if entry.snapshot == nil {
             ProblemView(message: entry.notice ?? "No usage yet.", style: .medium, cause: entry.cause)
         } else {
-            let fiveHour = entry.display(.fiveHour)
-            let weekly = entry.display(.weekly)
-            let fable = entry.display(.fableWeekly)
+            let limits = entry.limits
+            let main = limits[0]
+            let others = limits.dropFirst()
             HStack(spacing: 16) {
-                // Left: 5-hour gauge
+                // Left: the first limit's gauge
                 VStack(spacing: 6) {
-                    UsageRing(display: fiveHour)
+                    UsageRing(display: main)
                         .frame(width: 70, height: 70)
-                    Text("5h Session")
+                    Text(main.kind.widgetTitle)
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.secondary)
                 }
@@ -440,17 +470,18 @@ struct ClaudeUsageMediumView: View {
                         }
                     }
 
-                    MiniMetric(title: "Weekly", display: weekly)
-                    if fable.percent != nil {
-                        MiniMetric(title: "Fable weekly", display: fable)
+                    ForEach(others, id: \.kind) { limit in
+                        MiniMetric(title: limit.kind.widgetTitle, display: limit)
                     }
 
-                    Text("5h: " + ([fiveHour.resetText, fiveHour.pace?.status.label].compactMap { $0 }.joined(separator: " · ")))
+                    Text("\(main.kind.resetLabel): " + ([main.resetText, main.pace?.status.label].compactMap { $0 }.joined(separator: " · ")))
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                    StatusLine(entry: entry, normalText: weekly.resetText.map { "Weekly: " + $0 })
+                    StatusLine(entry: entry, normalText: others.first.flatMap { next in
+                        next.resetText.map { "\(next.kind.resetLabel): \($0)" }
+                    })
 
                     Spacer(minLength: 0)
                 }
@@ -461,7 +492,7 @@ struct ClaudeUsageMediumView: View {
     }
 }
 
-/// The medium widget's five-hour ring, with a tick where an even pace would be.
+/// The medium widget's ring, with a tick where an even pace would be.
 struct UsageRing: View {
     let display: LimitDisplay
 
@@ -492,15 +523,13 @@ struct ClaudeUsageLargeView: View {
         if entry.snapshot == nil {
             ProblemView(message: entry.notice ?? "No usage yet.", style: .large, cause: entry.cause)
         } else {
-            let fiveHour = entry.display(.fiveHour)
-            let weekly = entry.display(.weekly)
-            let fable = entry.display(.fableWeekly)
+            let limits = entry.limits
             VStack(spacing: 0) {
                 // Title bar
                 HStack {
                     HStack(spacing: 6) {
                         RoundedRectangle(cornerRadius: 3)
-                            .fill(fiveHour.color)
+                            .fill(limits[0].color)
                             .frame(width: 4, height: 18)
                         Text("Claude Usage Monitor")
                             .font(.system(size: 14, weight: .bold))
@@ -514,13 +543,8 @@ struct ClaudeUsageLargeView: View {
                 }
                 .padding(.bottom, 14)
 
-                UsageCard(title: "5-Hour Session", display: fiveHour, barHeight: 10)
-                    .padding(.bottom, 12)
-                UsageCard(title: "Weekly Usage", display: weekly, barHeight: 8)
-                    .padding(.bottom, 12)
-                // Fable weekly card, shown when the account has a Fable limit
-                if fable.percent != nil {
-                    UsageCard(title: "Fable Weekly", display: fable, barHeight: 8)
+                ForEach(limits, id: \.kind) { limit in
+                    UsageCard(title: limit.kind.cardTitle, display: limit, barHeight: limit.kind == limits[0].kind ? 10 : 8)
                         .padding(.bottom, 12)
                 }
 
@@ -533,10 +557,10 @@ struct ClaudeUsageLargeView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
                     HStack(spacing: 0) {
-                        StatBox(label: "5h", value: fiveHour.percentText, color: fiveHour.color)
-                        Divider().frame(height: 30).padding(.horizontal, 8)
-                        StatBox(label: "Weekly", value: weekly.percentText, color: weekly.color)
-                        Divider().frame(height: 30).padding(.horizontal, 8)
+                        ForEach(limits.prefix(2), id: \.kind) { limit in
+                            StatBox(label: limit.kind.resetLabel, value: limit.percentText, color: limit.color)
+                            Divider().frame(height: 30).padding(.horizontal, 8)
+                        }
                         let tightest = entry.headline.limit.map { entry.display($0) }
                         StatBox(label: tightest.map { "Status · \($0.kind.shortLabel)" } ?? "Status",
                                 value: tightest?.percent.map(statusText) ?? "—", color: tightest?.color ?? Color.secondary)

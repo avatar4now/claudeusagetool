@@ -140,7 +140,8 @@ struct DailyUsageChart: View {
         .chartForegroundStyleScale(showFable
             ? ["All models": palette.allModels.color, "Fable": palette.fable.color]
             : ["All models": palette.allModels.color])
-        .chartLegend(position: .top, alignment: .leading)
+        // The "reset" labels sit just above the bars, so the legend needs a row of its own.
+        .chartLegend(position: .top, alignment: .leading, spacing: 14)
         .chartYAxis {
             AxisMarks(position: .leading) { value in
                 AxisGridLine()
@@ -211,7 +212,8 @@ struct WeekChart: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        // The "now" label sits just above the plot, so the key needs a row of its own.
+        VStack(alignment: .leading, spacing: 16) {
             ChartKey(items: [CalloutLine(color: palette.allModels.color, text: "All models")]
                      + (showFable ? [CalloutLine(color: palette.fable.color, text: "Fable")] : [])
                      + (appearance.showPaceGuides ? [CalloutLine(color: .secondary, text: "Even pace")] : []))

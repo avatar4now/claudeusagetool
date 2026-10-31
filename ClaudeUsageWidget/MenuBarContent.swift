@@ -102,10 +102,6 @@ struct UsageMenuContent: View {
         return cooldown
     }
 
-    private var visibleLimits: [LimitKind] {
-        LimitKind.allCases.filter { $0 != .fableWeekly || snapshot?.fableWeeklyPercent != nil }
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
@@ -146,10 +142,16 @@ struct UsageMenuContent: View {
                         .buttonStyle(.borderedProminent)
                 }
             } else if snapshot != nil {
-                ForEach(visibleLimits, id: \.self) { kind in
+                ForEach(LimitKind.visible(in: snapshot), id: \.self) { kind in
                     MenuUsageRow(display: LimitDisplay.make(kind, snapshot: snapshot, now: now, isStale: isStale,
                                                             appearance: appearance),
                                  dimmed: isStale)
+                }
+                if let note = snapshot?.missingLimitNote {
+                    Text(note)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             } else if error == nil {
                 Text("Loading usage…")

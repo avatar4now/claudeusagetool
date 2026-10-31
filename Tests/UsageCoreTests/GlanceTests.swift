@@ -98,10 +98,47 @@ final class GlanceTests: XCTestCase {
     }
 
     func testMissingValuesShowADash() {
-        XCTAssertEqual(Headline.make(for: UsageSnapshot(fiveHourPercent: 20), metric: .fableWeekly).text, "F —")
+        let unreadable = UsageSnapshot(fiveHourPercent: 20, fableWeeklyResetsAt: now.addingTimeInterval(86_400))
+        XCTAssertEqual(Headline.make(for: unreadable, metric: .fableWeekly, now: now).text, "F —",
+                       "a limit that exists but has no readable percent stays on screen as unknown")
         let empty = Headline.make(for: nil, metric: .auto)
         XCTAssertEqual(empty.text, "—")
         XCTAssertNil(empty.limit)
+    }
+
+    func testFixedMetricFallsBackToTheClosestLimitWhenItIsNotReported() {
+        let headline = Headline.make(for: UsageSnapshot(weeklyPercent: 9, fableWeeklyPercent: 8), metric: .fiveHour)
+        XCTAssertEqual(headline.limit, .weekly)
+        XCTAssertEqual(headline.text, "W 9%")
+        XCTAssertEqual(Headline.make(for: UsageSnapshot(fiveHourPercent: 20), metric: .fableWeekly).text, "5h 20%")
+    }
+
+    // MARK: Which limits apply
+
+    func testVisibleLimitsAreTheOnesTheServiceReports() {
+        XCTAssertEqual(LimitKind.visible(in: UsageSnapshot(weeklyPercent: 9, fableWeeklyPercent: 8)), [.weekly, .fableWeekly],
+                       "an account with no 5-hour limit gets no empty 5-hour row")
+        XCTAssertEqual(LimitKind.visible(in: UsageSnapshot(fiveHourPercent: 0, weeklyPercent: 9)), [.fiveHour, .weekly],
+                       "0% is a reading, not a missing limit")
+        XCTAssertEqual(LimitKind.visible(in: UsageSnapshot(fiveHourPercent: 1, weeklyPercent: 9, fableWeeklyPercent: 8)),
+                       LimitKind.allCases)
+    }
+
+    func testVisibleLimitsFallBackToTheUsualPairWhenThereIsNothingToGoOn() {
+        XCTAssertEqual(LimitKind.visible(in: nil), [.fiveHour, .weekly])
+        XCTAssertEqual(LimitKind.visible(in: UsageSnapshot()), [.fiveHour, .weekly])
+    }
+
+    func testALimitWithAResetTimeStaysVisibleWhenItsPercentIsUnreadable() {
+        let snapshot = UsageSnapshot(fiveHourResetsAt: now.addingTimeInterval(3600), weeklyPercent: 9)
+        XCTAssertEqual(snapshot.reportedLimits, [.fiveHour, .weekly])
+        XCTAssertNil(snapshot.missingLimitNote)
+    }
+
+    func testAMissingFiveHourLimitIsExplained() {
+        XCTAssertEqual(UsageSnapshot(weeklyPercent: 9).missingLimitNote, "Claude isn't reporting a 5-hour limit for this account.")
+        XCTAssertNil(UsageSnapshot(fiveHourPercent: 1, weeklyPercent: 9).missingLimitNote)
+        XCTAssertNil(UsageSnapshot().missingLimitNote, "with no numbers at all there's nothing to explain yet")
     }
 
     // MARK: Pace
