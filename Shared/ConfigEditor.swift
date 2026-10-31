@@ -23,4 +23,12 @@ enum ConfigEditor {
         try store.save(config)
         return .saved
     }
+
+    /// True when the fields say something other than what's saved, ignoring the spaces Save would trim.
+    static func hasUnsavedChanges(oauthToken: String, sessionKey: String, organizationId: String,
+                                  saved: WidgetConfig?) -> Bool {
+        oauthToken.trimmedNonEmpty != saved?.oauthToken?.trimmedNonEmpty
+            || sessionKey.trimmedNonEmpty != saved?.sessionKey?.trimmedNonEmpty
+            || organizationId.trimmedNonEmpty != saved?.organizationId?.trimmedNonEmpty
+    }
 }

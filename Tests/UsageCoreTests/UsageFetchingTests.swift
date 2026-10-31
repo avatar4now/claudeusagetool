@@ -270,6 +270,25 @@ final class UsageFetchingTests: XCTestCase {
         clear.forEach { XCTAssertFalse(RefreshPolicy.keepsLastReport(after: $0), "\($0)") }
     }
 
+    func testAFailedKeychainReadLeavesTheKnownCredentialsAlone() {
+        let failed: Result<WidgetConfig?, any Error> = .failure(UsageError.keychain(-25308))
+        XCTAssertEqual(RefreshPolicy.generation(after: failed, current: "gen-1"), "gen-1",
+                       "one locked keychain must not make every later reading look like it came from other credentials")
+        XCTAssertNil(RefreshPolicy.generation(after: failed, current: nil))
+    }
+
+    func testAKeychainReadPicksUpWhatIsSavedEvenAfterAnEarlierReadFailed() {
+        let saved: Result<WidgetConfig?, any Error> = .success(WidgetConfig(oauthToken: "tok", generation: "gen-2"))
+        XCTAssertEqual(RefreshPolicy.generation(after: saved, current: nil), "gen-2",
+                       "a keychain that was locked at launch must recover by itself")
+        XCTAssertEqual(RefreshPolicy.generation(after: saved, current: "gen-1"), "gen-2")
+    }
+
+    func testNoSavedCredentialsMeansNoGeneration() {
+        XCTAssertNil(RefreshPolicy.generation(after: .success(nil), current: "gen-1"))
+        XCTAssertNil(RefreshPolicy.generation(after: .success(WidgetConfig(generation: "gen-1")), current: "gen-1"))
+    }
+
     // MARK: Orchestration
 
     final class Recorder {

@@ -19,6 +19,8 @@ struct SettingsView: View {
     @State private var loadedKey = ""
     @State private var organizationId = ""
     @State private var oauthToken = ""
+    /// What the keychain held when the fields were last filled in.
+    @State private var savedConfig: WidgetConfig?
     @State private var statusMessage = ""
     @State private var isSuccess = false
     @State private var isChecking = false
@@ -147,7 +149,13 @@ struct SettingsView: View {
                         Task { await checkConnection(afterSave: false) }
                     }
                     .buttonStyle(.bordered)
-                    .disabled(isChecking)
+                    .disabled(isChecking || hasUnsavedChanges)
+                }
+
+                if hasUnsavedChanges {
+                    Text("You have unsaved changes. Saving tests them too.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
                 Text("Stored in your login keychain. Only this app and its widget can read it.")
@@ -156,6 +164,12 @@ struct SettingsView: View {
             }
             .padding(24)
         }
+    }
+
+    /// Test Connection uses the saved credentials, so it can't speak for fields that differ from them.
+    private var hasUnsavedChanges: Bool {
+        ConfigEditor.hasUnsavedChanges(oauthToken: oauthToken, sessionKey: sessionKey, organizationId: organizationId,
+                                       saved: savedConfig)
     }
 
     // MARK: General
@@ -419,6 +433,7 @@ struct SettingsView: View {
     func loadConfig() {
         do {
             let config = try monitor.store.load() ?? WidgetConfig()
+            savedConfig = config
             oauthToken = config.oauthToken ?? ""
             loadedKey = config.sessionKey ?? ""
             sessionKey = loadedKey

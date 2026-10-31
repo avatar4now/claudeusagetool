@@ -83,4 +83,12 @@ final class UpdateCheckTests: XCTestCase {
         XCTAssertTrue(UpdateCheck.isDue(lastChecked: now.addingTimeInterval(-86_401), now: now))
         XCTAssertTrue(UpdateCheck.isDue(lastChecked: now.addingTimeInterval(86_400 * 3), now: now), "a clock set back doesn't block checks")
     }
+
+    func testOnlyARealAnswerCountsAsTodaysCheck() {
+        XCTAssertTrue(UpdateCheck.countsAsChecked(status: 200))
+        XCTAssertTrue(UpdateCheck.countsAsChecked(status: 404), "no release has been published yet")
+        for status in [403, 429, 500, 503] {
+            XCTAssertFalse(UpdateCheck.countsAsChecked(status: status), "\(status) must not delay the next try by a day")
+        }
+    }
 }

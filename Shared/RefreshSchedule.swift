@@ -61,6 +61,10 @@ enum RefreshSchedule {
     /// Extra time allowed for the app's next refresh to land before the widget fetches for itself.
     static let grace: TimeInterval = 60
 
+    /// The first retry after a refresh that couldn't reach the network, such as one that runs as the Mac wakes,
+    /// before Wi-Fi is back. Retries slow down until they reach the usual interval.
+    static let firstNetworkRetry: TimeInterval = 15
+
     /// Snaps any stored value to the nearest allowed choice.
     static func sanitized(_ seconds: Int?) -> Int {
         guard let seconds else { return defaultSeconds }
@@ -94,13 +98,20 @@ enum RefreshSchedule {
         return CachedReading(snapshot: snapshot, fetchedAt: fetchedAt)
     }
 
-    /// When the next automatic refresh should happen: one interval from now, or shortly after an upcoming reset
-    /// if that comes first. Never before a cooldown ends.
-    static func nextRefresh(after now: Date, refreshSeconds: Int, snapshot: UsageSnapshot?, cooldown: Cooldown?) -> Date {
-        let next = earliestResetConfirmation(in: snapshot, after: now,
-                                             before: now.addingTimeInterval(TimeInterval(sanitized(refreshSeconds))))
+    /// When the next automatic refresh should happen: one interval from now, sooner after a network failure, or
+    /// shortly after an upcoming reset if that comes first. Never before a cooldown ends.
+    static func nextRefresh(after now: Date, refreshSeconds: Int, snapshot: UsageSnapshot?, cooldown: Cooldown?,
+                            networkFailures: Int = 0) -> Date {
+        let wait = min(TimeInterval(sanitized(refreshSeconds)), networkRetryDelay(failures: networkFailures))
+        let next = earliestResetConfirmation(in: snapshot, after: now, before: now.addingTimeInterval(wait))
         if let cooldown, cooldown.until > next { return cooldown.until }
         return next
+    }
+
+    /// Infinity when the network is fine. Each failure in a row doubles the wait.
+    private static func networkRetryDelay(failures: Int) -> TimeInterval {
+        guard failures > 0 else { return .infinity }
+        return firstNetworkRetry * pow(2, Double(min(failures - 1, 16)))
     }
 
     /// The first refresh after launch: wait until the cached reading is one interval old (or an upcoming reset passes),

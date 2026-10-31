@@ -25,11 +25,18 @@ final class BackoffTests: XCTestCase {
         XCTAssertTrue(cooldown.needsReview)
     }
 
-    func testRateLimitStreakDecaysAfterHalfAnHourWithoutA429() {
+    func testRateLimitStreakDecaysAfterAnHourWithoutA429() {
         XCTAssertEqual(RateLimitStreak.next(previous: 0, lastRateLimitAt: nil, now: now), 1)
         XCTAssertEqual(RateLimitStreak.next(previous: 3, lastRateLimitAt: now.addingTimeInterval(-600), now: now), 4)
+        XCTAssertEqual(RateLimitStreak.next(previous: 5, lastRateLimitAt: now.addingTimeInterval(-3601), now: now), 1)
         XCTAssertEqual(RateLimitStreak.next(previous: 5, lastRateLimitAt: now.addingTimeInterval(-7 * 86_400), now: now), 1,
                        "a lone 429 a week later is not the sixth in a row")
+    }
+
+    func testRateLimitStreakSurvivesTheLongestLocalWait() {
+        let lastAt = now.addingTimeInterval(-BackoffPolicy.maximumLocalDelay - 1)
+        XCTAssertEqual(RateLimitStreak.next(previous: 5, lastRateLimitAt: lastAt, now: now), 6,
+                       "a 429 straight after the longest wait must not restart the backoff from the bottom")
     }
 
     func testServerDeadlineIsHonoredExactlyWithoutJitter() {

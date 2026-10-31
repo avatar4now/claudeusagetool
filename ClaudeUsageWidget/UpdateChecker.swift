@@ -82,7 +82,7 @@ final class UpdateChecker: ObservableObject {
             return
         }
         let status = (result.1 as? HTTPURLResponse)?.statusCode ?? 0
-        record(checkedAt: Date())
+        if UpdateCheck.countsAsChecked(status: status) { record(checkedAt: Date()) }
         switch status {
         case 200:
             guard let release = try? UpdateCheck.parseRelease(result.0) else {

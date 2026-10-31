@@ -47,6 +47,8 @@ final class UsageMonitor: ObservableObject {
     private let sharedState: KeychainUsageStateStore
     private var generation: String?
     private var consecutiveRateLimits = 0
+    /// Refreshes in a row that couldn't reach the network, so the next try can come sooner than usual.
+    private var networkFailures = 0
     private var lastPublished: SharedUsageState?
     private var refreshesInFlight = 0
     private var nextRefreshTask: Task<Void, Never>?
@@ -245,7 +247,7 @@ final class UsageMonitor: ObservableObject {
             logger.notice("Refresh (\(trigger.rawValue, privacy: .public)) succeeded via \(report.route.rawValue, privacy: .public)")
         case .failure(let failure):
             error = failure
-            if !outcome.usedCredentials { generation = nil }
+            networkFailures = ProblemCause(failure) == .offline ? networkFailures + 1 : 0
             if failure.isRateLimited {
                 recordRateLimit(retryAfter: failure.retryAfter)
             }
@@ -269,6 +271,7 @@ final class UsageMonitor: ObservableObject {
         lastSuccessAt = fetchedAt
         error = nil
         recordHistory(report.snapshot, at: fetchedAt)
+        networkFailures = 0
         consecutiveRateLimits = 0
         lastRateLimitAt = nil
         cooldown = nil
@@ -310,15 +313,19 @@ final class UsageMonitor: ObservableObject {
     }
 
     private func loadAndFetch() async -> FetchOutcome {
+        let load = Result { try store.load() }
+        // Done before the request goes out, so it can't overrule credentials that change while the request is running.
+        generation = RefreshPolicy.generation(after: load, current: generation)
         let config: WidgetConfig
-        do {
-            guard let stored = try store.load(), !stored.isEmpty else {
+        switch load {
+        case .success(let stored):
+            guard let stored, !stored.isEmpty else {
                 hasCredentials = false
                 return FetchOutcome(result: .failure(.noCredentials), generation: nil, usedCredentials: false)
             }
             hasCredentials = true
             config = stored
-        } catch let failure {
+        case .failure(let failure):
             return FetchOutcome(result: .failure(failure as? UsageError ?? .keychain(errSecInternalComponent)),
                                 generation: generation, usedCredentials: false)
         }
@@ -327,14 +334,14 @@ final class UsageMonitor: ObservableObject {
     }
 
     /// One pending wake-up at a time: right after launch it waits for the cached reading to age, then one interval
-    /// after each attempt, sooner just after a reset, and never before a cooldown ends. The wake-up only sleeps;
+    /// after each attempt, sooner after a reset or a network failure, and never before a cooldown ends. The wake-up only sleeps;
     /// the refresh it starts runs in its own task, so rescheduling can't cancel a request already on the network.
     private func scheduleNextRefresh() {
         nextRefreshTask?.cancel()
         let wake: Date
         if let lastAttemptAt {
             wake = RefreshSchedule.nextRefresh(after: lastAttemptAt, refreshSeconds: refreshSeconds,
-                                               snapshot: snapshot, cooldown: cooldown)
+                                               snapshot: snapshot, cooldown: cooldown, networkFailures: networkFailures)
         } else {
             wake = RefreshSchedule.firstRefresh(now: Date(), refreshSeconds: refreshSeconds, lastSuccessAt: lastSuccessAt,
                                                 snapshot: snapshot, cooldown: cooldown)

@@ -236,6 +236,26 @@ final class GlanceTests: XCTestCase {
                        now.addingTimeInterval(600))
     }
 
+    func testARefreshThatCouldNotReachTheNetworkRetriesSoonThenBacksOff() {
+        func wait(_ failures: Int, every seconds: Int = 900) -> TimeInterval {
+            RefreshSchedule.nextRefresh(after: now, refreshSeconds: seconds, snapshot: nil, cooldown: nil,
+                                        networkFailures: failures).timeIntervalSince(now)
+        }
+        XCTAssertEqual(wait(0), 900)
+        XCTAssertEqual(wait(1), 15, "the Mac just woke and Wi-Fi isn't back yet")
+        XCTAssertEqual(wait(2), 30)
+        XCTAssertEqual(wait(3), 60)
+        XCTAssertEqual(wait(1_000), 900, "a long outage settles at the usual interval")
+        XCTAssertEqual(wait(4, every: 60), 60, "a retry is never slower than the usual interval")
+    }
+
+    func testARetryAfterANetworkFailureStillWaitsForACooldown() {
+        let cooldown = Cooldown(until: now.addingTimeInterval(600), fromServer: true, needsReview: false)
+        XCTAssertEqual(RefreshSchedule.nextRefresh(after: now, refreshSeconds: 120, snapshot: nil, cooldown: cooldown,
+                                                   networkFailures: 1),
+                       now.addingTimeInterval(600))
+    }
+
     func testFirstRefreshAfterLaunchWaitsForTheCachedReadingToAge() {
         func first(_ lastSuccess: Date?, snapshot: UsageSnapshot? = nil, cooldown: Cooldown? = nil) -> Date {
             RefreshSchedule.firstRefresh(now: now, refreshSeconds: 900, lastSuccessAt: lastSuccess, snapshot: snapshot, cooldown: cooldown)

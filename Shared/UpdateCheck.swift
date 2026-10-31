@@ -56,6 +56,10 @@ enum UpdateCheck {
         return elapsed < 0 || elapsed >= interval
     }
 
+    /// Whether GitHub's reply settles today's check: a release, or none published yet. After anything else, such as
+    /// an outage or a rate limit, the check runs again at the next wake-up instead of a day later.
+    static func countsAsChecked(status: Int) -> Bool { status == 200 || status == 404 }
+
     /// Reads GitHub's reply for the latest release. A tag that isn't a version number is an error.
     static func parseRelease(_ data: Data) throws -> ReleaseInfo {
         guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],

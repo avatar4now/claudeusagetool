@@ -173,6 +173,15 @@ enum RefreshPolicy {
             return keepsLastReport(after: session)
         }
     }
+
+    /// Which credentials count as current after reading the keychain. A read that worked is the truth. A read that
+    /// failed says nothing about what's saved, so it changes nothing: forgetting the generation would make every
+    /// later reading look like it came from other credentials.
+    static func generation(after load: Result<WidgetConfig?, any Error>, current: String?) -> String? {
+        guard case .success(let stored) = load else { return current }
+        guard let stored, !stored.isEmpty else { return nil }
+        return stored.generation
+    }
 }
 
 /// The only places the app and widget ever send a credential: the two usage addresses, plus claude.ai's list of

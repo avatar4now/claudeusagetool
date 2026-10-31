@@ -66,10 +66,11 @@ enum BackoffPolicy {
     }
 }
 
-/// Counts rate limits in a row. A 429 more than half an hour after the previous one starts a new streak,
-/// so one isolated rate limit never inherits a long wait from days ago.
+/// Counts rate limits in a row. A 429 more than an hour after the previous one starts a new streak, so one isolated
+/// rate limit never inherits a long wait from days ago. The hour outlasts the longest local wait, so a 429 straight
+/// after that wait keeps counting instead of dropping back to the shortest one.
 enum RateLimitStreak {
-    static let window: TimeInterval = 30 * 60
+    static let window: TimeInterval = 2 * BackoffPolicy.maximumLocalDelay
 
     static func next(previous: Int, lastRateLimitAt: Date?, now: Date) -> Int {
         guard let lastRateLimitAt, now.timeIntervalSince(lastRateLimitAt) <= window else { return 1 }
