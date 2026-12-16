@@ -5,5 +5,6 @@ import SwiftUI
 struct ClaudeUsageWidgetBundle: WidgetBundle {
     var body: some Widget {
         ClaudeUsageWidget()
+        ClaudeUsageAccountWidget()
     }
 }

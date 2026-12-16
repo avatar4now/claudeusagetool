@@ -12,17 +12,19 @@ struct UsageMenu: View {
         // Redraw every 30 seconds so countdowns, pace ticks, and stale labels stay current between fetches.
         TimelineView(.periodic(from: .now, by: 30)) { context in
             UsageMenuContent(
-                snapshot: monitor.snapshot,
-                lastSuccessAt: monitor.lastSuccessAt,
-                error: monitor.error,
-                cooldown: monitor.cooldown,
+                accounts: monitor.accounts.map { account in
+                    MenuAccountState(id: account.id, name: account.name, snapshot: account.snapshot,
+                                     lastSuccessAt: account.lastSuccessAt, error: account.error, cooldown: account.cooldown,
+                                     needsSetup: account.needsSetup,
+                                     forecast: { account.forecast($0, now: context.date) })
+                },
                 isRefreshing: monitor.isRefreshing,
                 refreshSeconds: monitor.refreshSeconds,
                 version: AppVersion.current.shortText,
                 now: context.date,
                 appearance: monitor.appearance,
-                needsSetup: monitor.needsSetup,
-                onSetUp: {
+                onSetUp: { id in
+                    monitor.beginReconnecting(id)
                     openWindow(id: AppWindow.setup)
                     NSApplication.shared.activate()
                 },

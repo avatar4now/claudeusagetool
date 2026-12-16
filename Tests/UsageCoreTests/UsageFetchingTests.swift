@@ -161,16 +161,18 @@ final class UsageFetchingTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(snapshot.fableWeeklyResetsAt).timeIntervalSince1970, 1_789_732_800.7, accuracy: 0.1)
     }
 
-    func testFableModelNameMatchesCaseInsensitively() throws {
+    func testAModelLimitAloneStillCountsAsUsage() throws {
         let snapshot = try UsageParser.parse(Data("""
         {"limits":[{"kind":"weekly_scoped","percent":0,"scope":{"model":{"display_name":"fable 5.1"}}}]}
         """.utf8), now: now)
-        XCTAssertEqual(snapshot.fableWeeklyPercent, 0, "a Fable limit alone still counts as usage")
+        XCTAssertEqual(snapshot.modelLimits, [ModelLimit(key: "fable_5_1", name: "fable 5.1", percent: 0)],
+                       "the label is shown as Claude sends it")
     }
 
     func testRejectsResponsesWithoutAnyUsage() {
         let bodies = ["{}", "[]", "null", #"{"five_hour":null,"seven_day":{}}"#,
-                      #"{"limits":[{"kind":"weekly_scoped","percent":5,"scope":{"model":{"display_name":"Opus"}}}]}"#]
+                      #"{"limits":[{"kind":"weekly_all","percent":5}]}"#,
+                      #"{"limits":[{"kind":"weekly_scoped","scope":{"model":{"display_name":"Opus"}}}]}"#]
         for body in bodies {
             XCTAssertThrowsError(try UsageParser.parse(Data(body.utf8), now: now), body) {
                 XCTAssertEqual($0 as? UsageError, .invalidResponse)

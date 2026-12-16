@@ -39,7 +39,7 @@ struct AppearanceSettingsContent: View {
             Section {
                 MenuBarStylePicker(appearance: $appearance, snapshot: shown, metric: metric, now: now)
                 Picker("Limit to show", selection: $metric) {
-                    ForEach(MenuBarMetric.allCases, id: \.self) { Text($0.title).tag($0) }
+                    ForEach(MenuBarMetric.choices(for: shown, keeping: metric), id: \.self) { Text($0.title).tag($0) }
                 }
             } header: {
                 Text("Menu bar")
@@ -165,7 +165,7 @@ struct AppearancePreview: View {
     }
 
     var body: some View {
-        let limits = LimitKind.allCases.filter { snapshot.percent(for: $0) != nil }
+        let limits = LimitKind.visible(in: snapshot).filter { snapshot.percent(for: $0) != nil }
         let shownLimit = Headline.make(for: snapshot, metric: metric, now: now, warningAt: Double(appearance.redAt)).limit
         let featured = LimitDisplay.make(shownLimit ?? limits.first ?? .weekly, snapshot: snapshot, now: now, isStale: false,
                                          appearance: appearance)
@@ -176,7 +176,6 @@ struct AppearancePreview: View {
                     Text(featured.numberText)
                         .font(.system(size: 22, weight: .heavy, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(featured.color)
                     Text(featured.percent == nil ? " " : "% \(appearance.numberCaption)")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -186,9 +185,9 @@ struct AppearancePreview: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(limits, id: \.self) { kind in
-                    MenuUsageRow(display: LimitDisplay.make(kind, snapshot: snapshot, now: now, isStale: false,
-                                                            appearance: appearance),
-                                 dimmed: false)
+                    let display = LimitDisplay.make(kind, snapshot: snapshot, now: now, isStale: false, appearance: appearance)
+                    MenuUsageRow(display: display,
+                                 detail: [display.resetText, display.pace?.status.label].compactMap { $0 }.joined(separator: " · "))
                 }
             }
             .frame(maxWidth: .infinity)
@@ -299,7 +298,7 @@ struct ThemeSwatch: View {
         let palette = theme.palette
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 4) {
-                ForEach([palette.allModels, palette.fable, palette.fiveHour], id: \.description) { color in
+                ForEach([palette.allModels, palette.fable, palette.fiveHour] + palette.models, id: \.description) { color in
                     RoundedRectangle(cornerRadius: 3)
                         .fill(color.color)
                         .frame(height: 16)

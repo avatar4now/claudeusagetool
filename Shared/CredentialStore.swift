@@ -48,7 +48,15 @@ struct KeychainCredentialStore: CredentialStoring {
     }
 
     func save(_ config: WidgetConfig) throws {
-        let data = try config.encoded()
+        try saveData(config.encoded())
+    }
+
+    /// The item's raw contents, which since version 1.8 hold the account list.
+    func loadData() throws -> Data? {
+        try readKeychainData(baseQuery)
+    }
+
+    func saveData(_ data: Data) throws {
         // Build the access list first, so a problem there leaves the existing item untouched.
         let access = try makeKeychainAccess(label: Self.label, trusting: trustedBundleURLs)
         try delete()
@@ -62,6 +70,28 @@ struct KeychainCredentialStore: CredentialStoring {
 
     func delete() throws {
         try deleteKeychainItem(baseQuery)
+    }
+}
+
+/// Every account, in the item that held the single account before version 1.8. See AccountList.
+struct KeychainAccountListStore: AccountListStoring {
+    var item: KeychainCredentialStore
+
+    func load() throws -> AccountList {
+        guard let data = try item.loadData() else { return AccountList() }
+        do {
+            return try AccountList.decode(data)
+        } catch {
+            throw UsageError.keychain(errSecDecode)
+        }
+    }
+
+    func save(_ list: AccountList) throws {
+        if list.accounts.isEmpty {
+            try item.delete()
+        } else {
+            try item.saveData(list.encoded())
+        }
     }
 }
 

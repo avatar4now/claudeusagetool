@@ -35,13 +35,14 @@ struct MenuBarLabel: View {
         }
     }
 
-    var text: String { headline.menuBarText(appearance, now: now) }
+    var text: String { headline.menuBarText(appearance.forMenuBar, now: now) }
 
     var accessibilityText: String {
         var parts = ["Claude usage"]
+        let shown = appearance.forMenuBar
         if let limit = headline.limit {
-            parts.append("\(limit.title), \(appearance.percentText(UsageFormatting.wholePercent(headline.percent)))"
-                         + (appearance.numbers == .used ? " used" : ""))
+            parts.append("\(limit.title), \(shown.percentText(UsageFormatting.wholePercent(headline.percent)))"
+                         + (shown.numbers == .used ? " used" : ""))
         }
         if let warning = headline.hiddenWarningSummary { parts.append(warning) }
         if headline.awaitingReset { parts.append("waiting to confirm the reset") }
@@ -70,20 +71,31 @@ struct MenuBarLabel: View {
     }
 }
 
-/// The panel that opens when you click the menu bar item.
-struct UsageMenuContent: View {
+/// One account's part of the panel.
+struct MenuAccountState: Identifiable {
+    let id: String
+    /// Shown as a heading only when there's more than one account.
+    let name: String?
     let snapshot: UsageSnapshot?
     let lastSuccessAt: Date?
     let error: UsageError?
     let cooldown: Cooldown?
+    /// True when this account isn't connected yet.
+    let needsSetup: Bool
+    /// Where each limit is heading, so the line under it can warn before it runs out.
+    var forecast: (LimitKind) -> ForecastOutcome? = { _ in nil }
+}
+
+/// The panel that opens when you click the menu bar item.
+struct UsageMenuContent: View {
+    let accounts: [MenuAccountState]
     let isRefreshing: Bool
     let refreshSeconds: Int
     let version: String
     let now: Date
     var appearance: Appearance = .standard
-    /// True when no account is connected yet.
-    var needsSetup = false
-    var onSetUp: () -> Void = {}
+    /// Opens the setup assistant: for the given account, or for the first one when nil.
+    var onSetUp: (String?) -> Void = { _ in }
     /// A newer version published on GitHub, if there is one.
     var updateVersion: String? = nil
     var onShowUpdate: () -> Void = {}
@@ -92,15 +104,6 @@ struct UsageMenuContent: View {
     var onOpenDashboard: () -> Void = {}
     var onOpenSettings: () -> Void = {}
     var onQuit: () -> Void = {}
-
-    private var isStale: Bool {
-        snapshot != nil && Freshness.isStale(fetchedAt: lastSuccessAt, refreshSeconds: refreshSeconds, now: now)
-    }
-
-    private var activeCooldown: Cooldown? {
-        guard let cooldown, cooldown.until > now else { return nil }
-        return cooldown
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -111,52 +114,18 @@ struct UsageMenuContent: View {
                 if isRefreshing {
                     ProgressView()
                         .controlSize(.small)
-                } else if let lastSuccessAt {
-                    Text("\(isStale ? "Data from" : "Updated") \(lastSuccessAt.formatted(date: .omitted, time: .shortened))")
-                        .font(.caption)
-                        .foregroundStyle(isStale ? Color.orange : Color.secondary)
+                } else if accounts.count == 1, let only = accounts.first {
+                    UpdatedLabel(lastSuccessAt: only.lastSuccessAt, hasNumbers: only.snapshot != nil,
+                                 refreshSeconds: refreshSeconds, now: now)
                 }
             }
 
-            if let activeCooldown {
-                Label("Rate limited. Next try at \(activeCooldown.until.formatted(date: .omitted, time: .shortened)).",
-                      systemImage: "hourglass")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+            if accounts.isEmpty {
+                SetUpPrompt(onSetUp: { onSetUp(nil) })
             }
-            // A newer problem (for example after a manual retry during a long wait) is shown alongside the cooldown.
-            if let error, !needsSetup, !(activeCooldown != nil && error.isRateLimited) {
-                Label(error.message, systemImage: ProblemCause(error).symbol)
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if needsSetup {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Connect your Claude account to see your limits here.")
-                        .font(.callout)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button("Set Up…", action: onSetUp)
-                        .buttonStyle(.borderedProminent)
-                }
-            } else if snapshot != nil {
-                ForEach(LimitKind.visible(in: snapshot), id: \.self) { kind in
-                    MenuUsageRow(display: LimitDisplay.make(kind, snapshot: snapshot, now: now, isStale: isStale,
-                                                            appearance: appearance),
-                                 dimmed: isStale)
-                }
-                if let note = snapshot?.missingLimitNote {
-                    Text(note)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            } else if error == nil {
-                Text("Loading usage…")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+            ForEach(accounts) { account in
+                MenuAccountSection(account: account, showsName: accounts.count > 1, refreshSeconds: refreshSeconds,
+                                   now: now, appearance: appearance, onSetUp: { onSetUp(account.id) })
             }
 
             Picker("Refresh every", selection: Binding(get: { refreshSeconds }, set: onChangeRefreshInterval)) {
@@ -186,7 +155,7 @@ struct UsageMenuContent: View {
             HStack(spacing: 6) {
                 Text(version)
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                 if let updateVersion {
                     Spacer()
                     Button(action: onShowUpdate) {
@@ -202,37 +171,188 @@ struct UsageMenuContent: View {
     }
 }
 
-struct MenuUsageRow: View {
-    let display: LimitDisplay
-    let dimmed: Bool
+/// "Updated 3:19 PM", or a clock and "Data from 2:55 PM" once the numbers are old. Words and an icon, not a fade.
+struct UpdatedLabel: View {
+    let lastSuccessAt: Date?
+    let hasNumbers: Bool
+    let refreshSeconds: Int
+    let now: Date
 
-    private var detail: String {
-        [display.resetText, display.pace?.status.label].compactMap { $0 }.joined(separator: " · ")
+    var body: some View {
+        if let lastSuccessAt {
+            let isStale = hasNumbers && Freshness.isStale(fetchedAt: lastSuccessAt, refreshSeconds: refreshSeconds, now: now)
+            let time = lastSuccessAt.formatted(date: .omitted, time: .shortened)
+            if isStale {
+                Label {
+                    Text("Data from \(time)")
+                } icon: {
+                    Image(systemName: "clock.badge.exclamationmark").foregroundStyle(.orange)
+                }
+                .font(.caption)
+            } else {
+                Text("Updated \(time)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// A problem line: the icon carries the color, the words stay readable.
+struct ProblemLine: View {
+    let text: String
+    let symbol: String
+
+    var body: some View {
+        Label {
+            Text(text)
+        } icon: {
+            Image(systemName: symbol).foregroundStyle(.orange)
+        }
+        .font(.caption)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct SetUpPrompt: View {
+    let onSetUp: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Connect your Claude account to see your limits here.")
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Set Up…", action: onSetUp)
+                .buttonStyle(.borderedProminent)
+        }
+    }
+}
+
+/// One account: its problems, its limits, and its usage credits.
+struct MenuAccountSection: View {
+    let account: MenuAccountState
+    let showsName: Bool
+    let refreshSeconds: Int
+    let now: Date
+    let appearance: Appearance
+    let onSetUp: () -> Void
+
+    private var isStale: Bool {
+        account.snapshot != nil && Freshness.isStale(fetchedAt: account.lastSuccessAt, refreshSeconds: refreshSeconds, now: now)
+    }
+
+    private var activeCooldown: Cooldown? {
+        guard let cooldown = account.cooldown, cooldown.until > now else { return nil }
+        return cooldown
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if showsName, let name = account.name {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(name)
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    UpdatedLabel(lastSuccessAt: account.lastSuccessAt, hasNumbers: account.snapshot != nil,
+                                 refreshSeconds: refreshSeconds, now: now)
+                }
+            }
+            if let activeCooldown {
+                ProblemLine(text: "Rate limited. Next try at \(activeCooldown.until.formatted(date: .omitted, time: .shortened)).",
+                            symbol: "hourglass")
+            }
+            // A newer problem (for example after a manual retry during a long wait) is shown alongside the cooldown.
+            if let error = account.error, !account.needsSetup, !(activeCooldown != nil && error.isRateLimited) {
+                let cause = ProblemCause(error)
+                ProblemLine(text: error.message, symbol: cause.symbol)
+                if cause == .signIn || cause == .setup {
+                    Button(cause == .signIn ? "Paste a New Key…" : "Finish Setup…", action: onSetUp)
+                        .controlSize(.small)
+                }
+            }
+
+            if account.needsSetup {
+                SetUpPrompt(onSetUp: onSetUp)
+            } else if let snapshot = account.snapshot {
+                ForEach(LimitKind.visible(in: snapshot), id: \.self) { kind in
+                    let display = LimitDisplay.make(kind, snapshot: snapshot, now: now, isStale: isStale, appearance: appearance)
+                    MenuUsageRow(display: display,
+                                 detail: GlanceNote.detail(display, forecast: account.forecast(kind),
+                                                           credits: snapshot.credits, now: now))
+                }
+                if let credits = snapshot.credits {
+                    MenuCreditsRow(credits: credits, appearance: appearance)
+                }
+            } else if account.error == nil {
+                Text("Loading usage…")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+struct MenuUsageRow: View {
+    let display: LimitDisplay
+    var detail: String
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(display.kind.title)
                     .font(.callout)
                 Spacer()
+                if display.warningText != nil {
+                    Image(systemName: display.usingCredits ? "creditcard.fill" : "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(display.color)
+                }
+                // The bar carries the color; the number stays in the text color so it's always readable.
                 Text(display.percentText)
                     .font(.system(.callout, design: .rounded).weight(.semibold))
                     .monospacedDigit()
-                    .foregroundStyle(display.color)
                     .contentTransition(.numericText(value: Double(display.percent ?? 0)))
                     .animation(.snappy, value: display.percent)
             }
             UsageProgressBar(display: display, height: 6)
-            if !detail.isEmpty {
-                Text(detail)
-                    .font(.caption2)
+            if display.warningText != nil || !detail.isEmpty {
+                (Text(display.warningText.map { "\($0) · " } ?? "").fontWeight(.semibold) + Text(detail))
+                    .font(.caption)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .opacity(dimmed || display.awaitingReset ? 0.6 : 1)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(display.kind.title), \(display.percent == nil ? "not reported" : display.percentText.replacingOccurrences(of: "%", with: " percent") + (display.appearance.numbers == .used ? " used" : ""))"
-                            + (detail.isEmpty ? "" : ", \(detail)"))
+        .accessibilityLabel("\(display.kind.title), \(display.accessibilityValue)" + (detail.isEmpty ? "" : ", \(detail)"))
+    }
+}
+
+/// What usage credits have cost this billing period, and whether they'll pay once a limit runs out.
+struct MenuCreditsRow: View {
+    let credits: UsageCredits
+    let appearance: Appearance
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Usage credits")
+                    .font(.callout)
+                Spacer()
+                Text(credits.amountText())
+                    .font(.system(.callout, design: .rounded).weight(.semibold))
+                    .monospacedDigit()
+            }
+            if let capPercent = credits.capPercent {
+                UsageProgressBar(fraction: capPercent / 100,
+                                 tint: credits.capTint(appearance: appearance)?.color ?? Color.primary.opacity(0.45),
+                                 height: 6)
+            }
+            Text(credits.detailText())
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Usage credits, \(credits.amountText()), \(credits.detailText())")
     }
 }

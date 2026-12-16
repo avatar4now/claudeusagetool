@@ -30,13 +30,31 @@ final class Hotkeys {
     func start() {}
 
     func showDashboard() {
+        show(AppWindow.dashboard)
+    }
+
+    /// Opens what a click on the widget points to: the dashboard, or Settings when there's a problem to fix.
+    func open(_ link: AppLink) {
+        let defaults = UserDefaults.standard
+        switch link {
+        case .dashboard(let account):
+            defaults.set(account ?? "", forKey: "dashboardAccount")
+            show(AppWindow.dashboard)
+        case .settings(let account):
+            defaults.set(SettingsTab.account.rawValue, forKey: SettingsTab.storageKey)
+            defaults.set(account ?? "", forKey: "settingsAccount")
+            show(AppWindow.settings)
+        }
+    }
+
+    private func show(_ id: String) {
         NSApplication.shared.activate()
         if let openWindow {
-            openWindow(id: AppWindow.dashboard)
-        } else if let window = NSApplication.shared.windows.first(where: { $0.identifier?.rawValue == AppWindow.dashboard }) {
+            openWindow(id: id)
+        } else if let window = NSApplication.shared.windows.first(where: { $0.identifier?.rawValue == id }) {
             window.makeKeyAndOrderFront(nil)
         } else {
-            logger.error("The dashboard shortcut was pressed before any view could open windows")
+            logger.error("A window was requested before any view could open windows")
         }
     }
 }

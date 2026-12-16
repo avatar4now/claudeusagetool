@@ -15,9 +15,13 @@ struct SetupAssistant: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
     @AppStorage(SettingsTab.storageKey) private var settingsTab = SettingsTab.account.rawValue
+    @State private var newAccountName = ""
+
+    /// True when this run connects an account alongside the ones already saved.
+    private var isAddingAccount: Bool { monitor.setupAddsAccount }
 
     var body: some View {
-        SetupContent(model: model, snapshot: monitor.snapshot, appearance: monitor.appearance,
+        SetupContent(model: model, snapshot: monitor.account(monitor.setupAccountID)?.snapshot, appearance: monitor.appearance,
                      metric: Binding(get: { monitor.menuBarMetric }, set: { monitor.setMenuBarMetric($0) }),
                      opensAtLogin: Binding(get: { loginItem.state == .on || loginItem.state == .needsApproval },
                                            set: { loginItem.setEnabled($0) }),
@@ -30,17 +34,27 @@ struct SetupAssistant: View {
                          openWindow(id: AppWindow.settings)
                      },
                      onFinish: {
+                         if let id = monitor.setupAccountID, !newAccountName.isEmpty {
+                             monitor.renameAccount(id, to: newAccountName)
+                         }
                          openWindow(id: AppWindow.dashboard)
                          dismissWindow(id: AppWindow.setup)
-                     })
+                     },
+                     isAddingAccount: isAddingAccount,
+                     newAccountName: $newAccountName)
             .enablesDashboardShortcut()
             .onAppear {
                 model.detectBrowser()
                 loginItem.refresh()
+                // Someone adding a second account has already seen the welcome.
+                if isAddingAccount { model.step = .connect }
                 WindowPresence.opened()
             }
             .onDisappear {
                 model.close()
+                monitor.setupAccountID = nil
+                monitor.setupAddsAccount = false
+                newAccountName = ""
                 WindowPresence.closed()
             }
     }
@@ -60,6 +74,9 @@ struct SetupContent: View {
     var onSaveAnyway: () -> Void = {}
     var onCustomize: () -> Void = {}
     var onFinish: () -> Void = {}
+    /// True when this connects another account next to the ones already saved.
+    var isAddingAccount = false
+    var newAccountName: Binding<String> = .constant("")
 
     var body: some View {
         VStack(spacing: 0) {
@@ -114,9 +131,11 @@ struct SetupContent: View {
 
     private var connect: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Connect your Claude account")
+            Text(isAddingAccount ? "Connect another Claude account" : "Connect your Claude account")
                 .font(.title.bold())
-            Text("The app reads your usage the same way claude.ai's own Usage page does, using the session key your browser keeps after you sign in.")
+            Text(isAddingAccount
+                 ? "Sign in to the other account in a private window or another browser, so its session key is the one you copy. Signing out of claude.ai would end the key you already saved."
+                 : "The app reads your usage the same way claude.ai's own Usage page does, using the session key your browser keeps after you sign in.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -178,7 +197,10 @@ struct SetupContent: View {
 
     @ViewBuilder
     private var keyHint: some View {
-        if model.clipboardCleared {
+        // A problem below speaks for the key; a green check above it would contradict it.
+        if model.problem != nil {
+            EmptyView()
+        } else if model.clipboardCleared {
             Label("Pasted, and cleared from your clipboard.", systemImage: "checkmark.circle.fill")
                 .font(.caption)
                 .foregroundStyle(.green)
@@ -266,16 +288,24 @@ struct SetupContent: View {
             }
             .font(.title.bold())
 
-            if snapshot != nil {
+            if let snapshot {
                 VStack(alignment: .leading, spacing: 10) {
-                    ForEach(LimitKind.allCases.filter { snapshot?.percent(for: $0) != nil }, id: \.self) { kind in
-                        MenuUsageRow(display: LimitDisplay.make(kind, snapshot: snapshot, now: Date(), isStale: false,
-                                                                appearance: appearance),
-                                     dimmed: false)
+                    ForEach(LimitKind.visible(in: snapshot).filter { snapshot.percent(for: $0) != nil }, id: \.self) { kind in
+                        let display = LimitDisplay.make(kind, snapshot: snapshot, now: Date(), isStale: false, appearance: appearance)
+                        MenuUsageRow(display: display, detail: display.resetText ?? "")
                     }
                 }
                 .padding(12)
                 .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+            }
+
+            if isAddingAccount {
+                HStack {
+                    Text("Name this account")
+                    TextField("Such as Work or Personal", text: newAccountName)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 260)
+                }
             }
 
             if model.savedWithoutCheck || model.removedToken || model.clipboardCleared {
@@ -302,7 +332,7 @@ struct SetupContent: View {
                             text: "Choose which limit the menu bar shows.")
                     Spacer()
                     Picker("Menu bar shows", selection: $metric) {
-                        ForEach(MenuBarMetric.allCases, id: \.self) { Text($0.title).tag($0) }
+                        ForEach(MenuBarMetric.choices(for: snapshot, keeping: metric), id: \.self) { Text($0.title).tag($0) }
                     }
                     .labelsHidden()
                     .fixedSize()
@@ -336,9 +366,8 @@ struct SetupContent: View {
     @ViewBuilder
     private var problemLine: some View {
         if let problem = model.problem {
-            Label(problem, systemImage: model.problemSymbol)
-                .foregroundStyle(.orange)
-                .fixedSize(horizontal: false, vertical: true)
+            ProblemLine(text: problem, symbol: model.problemSymbol)
+                .font(.body)
         }
     }
 }
@@ -577,9 +606,10 @@ final class SetupModel: ObservableObject {
     /// Saves the account in place of whatever was saved. A saved OAuth token goes too: the app always tries a token
     /// first, so it would keep showing that token's account.
     private func save(key: String, organizationId: String, monitor: UsageMonitor) -> Bool {
-        let existing = try? monitor.store.load()
+        let store = monitor.setupStore
+        let existing = try? store.load()
         do {
-            _ = try ConfigEditor.save(oauthToken: "", sessionKey: key, organizationId: organizationId, store: monitor.store)
+            _ = try ConfigEditor.save(oauthToken: "", sessionKey: key, organizationId: organizationId, store: store)
         } catch let error as ConfigValidationError {
             problem = error.message
             problemSymbol = ProblemCause.setup.symbol

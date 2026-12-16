@@ -3,34 +3,81 @@ import Foundation
 // MARK: - One saved reading
 
 /// A reading kept for the dashboard's history: percentages and reset times only, never credentials or account details.
-struct UsageSample: Codable, Equatable, Sendable {
+struct UsageSample: Equatable, Sendable {
     var at: Date
     var fiveHour: Double?
     var fiveHourReset: Date?
     var weekly: Double?
     var weeklyReset: Date?
-    var fable: Double?
-    var fableReset: Date?
+    /// Weekly limits for single models or products, by Claude's key for each (such as "fable").
+    var models: [String: ModelReading]
 
-    init(at: Date, fiveHour: Double?, fiveHourReset: Date?, weekly: Double?, weeklyReset: Date?, fable: Double?, fableReset: Date?) {
+    /// The Fable arguments add Fable's reading to the others.
+    init(at: Date, fiveHour: Double?, fiveHourReset: Date?, weekly: Double?, weeklyReset: Date?, fable: Double?, fableReset: Date?,
+         models: [String: ModelReading] = [:]) {
         self.at = at
         self.fiveHour = fiveHour
         self.fiveHourReset = fiveHourReset
         self.weekly = weekly
         self.weeklyReset = weeklyReset
-        self.fable = fable
-        self.fableReset = fableReset
+        var all = models
+        if fable != nil || fableReset != nil { all["fable"] = ModelReading(name: "Fable", value: fable, reset: fableReset) }
+        self.models = all
     }
 
     init(snapshot: UsageSnapshot, at: Date) {
         self.init(at: at, fiveHour: snapshot.fiveHourPercent, fiveHourReset: snapshot.fiveHourResetsAt,
-                  weekly: snapshot.weeklyPercent, weeklyReset: snapshot.weeklyResetsAt,
-                  fable: snapshot.fableWeeklyPercent, fableReset: snapshot.fableWeeklyResetsAt)
+                  weekly: snapshot.weeklyPercent, weeklyReset: snapshot.weeklyResetsAt, fable: nil, fableReset: nil,
+                  models: Dictionary(snapshot.modelLimits.map { ($0.key, ModelReading(name: $0.name, value: $0.percent, reset: $0.resetsAt)) },
+                                     uniquingKeysWith: { first, _ in first }))
     }
 
-    // Short keys keep the history file small.
+    /// Fable's weekly reading, if there is one.
+    var fable: Double? { models["fable"]?.value }
+    var fableReset: Date? { models["fable"]?.reset }
+}
+
+/// One model's weekly limit in a saved reading. The name is kept so charts can label a limit the account no longer has.
+struct ModelReading: Codable, Equatable, Sendable {
+    var name: String
+    var value: Double?
+    var reset: Date?
+
     enum CodingKeys: String, CodingKey {
-        case at = "t", fiveHour = "h", fiveHourReset = "hr", weekly = "w", weeklyReset = "wr", fable = "f", fableReset = "fr"
+        case name = "n", value = "v", reset = "r"
+    }
+}
+
+extension UsageSample: Codable {
+    // Short keys keep the history file small. "f" and "fr" are how versions before 1.8 saved Fable.
+    private enum CodingKeys: String, CodingKey {
+        case at = "t", fiveHour = "h", fiveHourReset = "hr", weekly = "w", weeklyReset = "wr", models = "m"
+        case fable = "f", fableReset = "fr"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        at = try container.decode(Date.self, forKey: .at)
+        fiveHour = try container.decodeIfPresent(Double.self, forKey: .fiveHour)
+        fiveHourReset = try container.decodeIfPresent(Date.self, forKey: .fiveHourReset)
+        weekly = try container.decodeIfPresent(Double.self, forKey: .weekly)
+        weeklyReset = try container.decodeIfPresent(Date.self, forKey: .weeklyReset)
+        models = try container.decodeIfPresent([String: ModelReading].self, forKey: .models) ?? [:]
+        let fable = try container.decodeIfPresent(Double.self, forKey: .fable)
+        let fableReset = try container.decodeIfPresent(Date.self, forKey: .fableReset)
+        if models["fable"] == nil, fable != nil || fableReset != nil {
+            models["fable"] = ModelReading(name: "Fable", value: fable, reset: fableReset)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(at, forKey: .at)
+        try container.encodeIfPresent(fiveHour, forKey: .fiveHour)
+        try container.encodeIfPresent(fiveHourReset, forKey: .fiveHourReset)
+        try container.encodeIfPresent(weekly, forKey: .weekly)
+        try container.encodeIfPresent(weeklyReset, forKey: .weeklyReset)
+        if !models.isEmpty { try container.encode(models, forKey: .models) }
     }
 }
 
@@ -51,9 +98,12 @@ enum HistoryPolicy {
     static func shouldRecord(_ sample: UsageSample, after last: UsageSample?) -> Bool {
         guard let last else { return true }
         if sample.at.timeIntervalSince(last.at) >= minimumSpacing { return true }
-        let resets = [(last.fiveHourReset, sample.fiveHourReset), (last.weeklyReset, sample.weeklyReset), (last.fableReset, sample.fableReset)]
+        let keys = Set(last.models.keys).union(sample.models.keys).sorted()
+        let resets = [(last.fiveHourReset, sample.fiveHourReset), (last.weeklyReset, sample.weeklyReset)]
+            + keys.map { (last.models[$0]?.reset, sample.models[$0]?.reset) }
         if resets.contains(where: { windowChanged($0.0, $0.1) }) { return true }
-        let values = [(last.fiveHour, sample.fiveHour), (last.weekly, sample.weekly), (last.fable, sample.fable)]
+        let values = [(last.fiveHour, sample.fiveHour), (last.weekly, sample.weekly)]
+            + keys.map { (last.models[$0]?.value, sample.models[$0]?.value) }
         return values.contains { old, new in
             guard let old, let new else { return (old == nil) != (new == nil) }
             return abs(new - old) >= meaningfulChange
@@ -78,8 +128,10 @@ struct DailyUsage: Identifiable, Equatable, Sendable {
     let day: Date
     /// Percentage points of the weekly (all models) limit used that day.
     var weeklyPoints: Double = 0
+    /// Percentage points of each model's weekly limit used that day, by the model's key.
+    var modelPoints: [String: Double] = [:]
     /// Percentage points of the weekly Fable limit used that day.
-    var fablePoints: Double = 0
+    var fablePoints: Double { modelPoints["fable"] ?? 0 }
     /// The highest five-hour reading seen that day.
     var peakFiveHour: Double?
     /// Five-hour sessions whose highest reading reached 90% or more, counted on the day they peaked.
@@ -99,7 +151,10 @@ struct WeekPoint: Identifiable, Equatable, Sendable {
     var id: Date { at }
     let at: Date
     let weekly: Double?
-    let fable: Double?
+    /// Each model's weekly percentage, by the model's key.
+    var models: [String: Double] = [:]
+
+    var fable: Double? { models["fable"] }
 }
 
 /// The current weekly window: from one week before its reset until the reset.
@@ -128,7 +183,7 @@ enum UsageHistoryAnalysis {
         }
 
         var previousWeekly: (value: Double, reset: Date?, at: Date)?
-        var previousFable: (value: Double, reset: Date?, at: Date)?
+        var previousModels: [String: (value: Double, reset: Date?, at: Date)] = [:]
         var sessions: [(reset: Date, peak: Double, peakAt: Date)] = []
 
         for sample in sorted {
@@ -145,15 +200,16 @@ enum UsageHistoryAnalysis {
                 previousWeekly = (value, sample.weeklyReset, sample.at)
             }
 
-            if let value = sample.fable {
-                if let previous = previousFable {
-                    let points = rise(from: previous, to: value, reset: sample.fableReset)
+            for (key, reading) in sample.models.sorted(by: { $0.key < $1.key }) {
+                guard let value = reading.value else { continue }
+                if let previous = previousModels[key] {
+                    let points = rise(from: previous, to: value, reset: reading.reset)
                     update(sample.at) {
-                        $0.fablePoints += points
+                        $0.modelPoints[key, default: 0] += points
                         if points > 0, sample.at.timeIntervalSince(previous.at) > HistoryPolicy.closedAppGap { $0.includesTimeAppWasClosed = true }
                     }
                 }
-                previousFable = (value, sample.fableReset, sample.at)
+                previousModels[key] = (value, reading.reset, sample.at)
             }
 
             if let value = sample.fiveHour {
@@ -186,17 +242,32 @@ enum UsageHistoryAnalysis {
         return sameWindow ? max(0, value - previous.value) : value
     }
 
-    /// The weekly and Fable readings in the most recent weekly window, for the "this week" chart.
+    /// The weekly and per-model readings in the most recent weekly window, for the "this week" chart.
     static func currentWeek(_ samples: [UsageSample], now: Date) -> WeekSeries? {
         let sorted = samples.filter { $0.at <= now.addingTimeInterval(60) }.sorted { $0.at < $1.at }
         guard let reset = sorted.last(where: { $0.weeklyReset != nil })?.weeklyReset else { return nil }
         let points = sorted.compactMap { sample -> WeekPoint? in
             let weekly = HistoryPolicy.windowChanged(sample.weeklyReset, reset) ? nil : sample.weekly
-            let fable = HistoryPolicy.windowChanged(sample.fableReset, reset) ? nil : sample.fable
-            guard weekly != nil || fable != nil else { return nil }
-            return WeekPoint(at: sample.at, weekly: weekly, fable: fable)
+            let models = sample.models.compactMapValues { reading in
+                HistoryPolicy.windowChanged(reading.reset, reset) ? nil : reading.value
+            }
+            guard weekly != nil || !models.isEmpty else { return nil }
+            return WeekPoint(at: sample.at, weekly: weekly, models: models)
         }
         return WeekSeries(start: reset.addingTimeInterval(-LimitKind.weekly.windowLength), end: reset, points: points)
+    }
+
+    /// The model limits the readings mention, in the order they first appear, each named as in its latest reading.
+    static func modelLimits(in samples: [UsageSample]) -> [LimitKind] {
+        var order: [String] = []
+        var names: [String: String] = [:]
+        for sample in samples.sorted(by: { $0.at < $1.at }) {
+            for (key, reading) in sample.models.sorted(by: { $0.key < $1.key }) {
+                if names[key] == nil { order.append(key) }
+                names[key] = reading.name
+            }
+        }
+        return order.map { LimitKind.model(key: $0, name: names[$0] ?? LimitKind.name(fromKey: $0)) }
     }
 
     /// Five-hour readings from the last 24 hours.
@@ -291,14 +362,21 @@ struct RhythmCell: Identifiable, Equatable, Sendable {
 /// Keeps readings in one private file (one JSON line per reading) inside the app's own sandbox container.
 struct UsageHistoryStore: Sendable {
     let directory: URL
+    /// One file per account. The account moved from an earlier version keeps the original name.
+    var fileName = "usage-history.jsonl"
 
-    var fileURL: URL { directory.appendingPathComponent("usage-history.jsonl") }
+    var fileURL: URL { directory.appendingPathComponent(fileName) }
 
     /// Application Support inside the app's sandbox container. Only this app can read it; the widget can't.
     static var appDefault: UsageHistoryStore {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return UsageHistoryStore(directory: base.appendingPathComponent("ClaudeUsageWidget", isDirectory: true))
+    }
+
+    /// One account's history, next to the others.
+    static func forAccount(_ id: String) -> UsageHistoryStore {
+        UsageHistoryStore(directory: appDefault.directory, fileName: AccountStorage.historyFileName(for: id))
     }
 
     private static func encoder() -> JSONEncoder {

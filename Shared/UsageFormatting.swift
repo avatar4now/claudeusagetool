@@ -79,7 +79,9 @@ enum ConnectionSummary {
 
     /// Known values only, like "5-hour 42% · weekly 7% · Fable 12%".
     static func metricsLine(_ snapshot: UsageSnapshot) -> String {
-        [("5-hour", snapshot.fiveHourPercent), ("weekly", snapshot.weeklyPercent), ("Fable", snapshot.fableWeeklyPercent)]
+        let named = [("5-hour", snapshot.fiveHourPercent), ("weekly", snapshot.weeklyPercent)]
+            + snapshot.modelLimits.map { ($0.name, $0.percent) }
+        return named
             .compactMap { name, percent in percent.map { _ in "\(name) \(UsageFormatting.percentText(percent))" } }
             .joined(separator: " · ")
     }

@@ -1,6 +1,6 @@
 # Claude Usage Tool
 
-A macOS menu bar app, desktop widget, and dashboard that show how much of your Claude plan limits you've used: the 5-hour session on plans that have one, the weekly limit, and model-specific weekly limits such as Fable.
+A macOS menu bar app, desktop widget, and dashboard that show how much of your Claude plan limits you've used: the 5-hour session on plans that have one, the weekly limit, every model-specific weekly limit (such as Fable), and usage credits.
 
 ![macOS](https://img.shields.io/badge/macOS-15.0+-blue)
 ![License](https://img.shields.io/badge/License-MIT-green)
@@ -10,7 +10,10 @@ Based on [ClaudeUsageWidget](https://github.com/dependentsign/ClaudeUsageWidget)
 ## What you get
 
 - **Menu bar:** the limit closest to full, such as `F 94%`, with a warning when another limit is nearly used up. Pick the icon (status, moving gauge, color ring, or battery) and how much text to show.
-- **Desktop widget:** small, medium, and large sizes, with pace markers and reset times.
+- **Alerts:** a notification when a limit passes your warning levels (80% and 95% to start), when usage credits start paying, and, if you like, when a limit resets. Choose them in Settings → General.
+- **Usage credits:** what credits have cost this billing period, your spending cap, and a heads-up before a limit runs out and credits take over.
+- **Several accounts:** add a second Claude account (work and personal, say). The menu lists each one, the dashboard switches between them, and the "Claude Usage for One Account" widget shows whichever you pick.
+- **Desktop widget:** small, medium, and large sizes, with pace markers and reset times. Click it to open the dashboard, or Settings when something needs fixing.
 - **Dashboard:** ring gauges with a trend line for each limit, a forecast of when each limit runs out, usage per day, this week's trend, the last 24 hours of 5-hour sessions, and a heatmap of the hours you use Claude most. Hover any chart for exact numbers.
 - **Your look:** six color themes (one is color-blind safe), colors by how full a limit is or by whether you're on pace, your own warning levels, "used" or "left" numbers, and countdown or clock-time resets. The widget follows along.
 - **Guided setup:** a setup assistant walks you through connecting your account and finds your organization for you.
@@ -57,7 +60,7 @@ The setup assistant does this for you. It reads your usage the same way claude.a
    - **Firefox:** Tools → Browser Tools → Web Developer Tools → Storage → Cookies
 3. Click **Paste** in the assistant. It clears the key from your clipboard, finds your organization, and checks the connection.
 
-To switch accounts later, open **Settings → Account → Set Up Assistant**.
+To paste a new key for an account, open **Settings → Account → Set Up Assistant**. To watch another account as well, choose **Add Another Account…** there. Sign in to the second account in a private window or another browser, so its key is the one you copy: signing out of claude.ai ends the key you already saved. To show another account on the desktop, add the **Claude Usage for One Account** widget, then right-click it and choose **Edit Widget** to pick the account. The plain **Claude Usage** widget always shows your main account.
 
 ## Update
 
@@ -83,7 +86,8 @@ Releases hold source code only. Don't attach a built app, because its signature 
 ## Privacy and security
 
 - A session key gives access to your Claude account. Treat it like a password and don't share it.
-- The key is stored in your login keychain. Only this app and its widget can read it.
+- The key is stored in your login keychain. Only this app and its widget can read it. With several accounts, every key is kept in that same keychain item.
+- Alerts are posted by macOS on your Mac. They hold percentages and reset times only, never a key.
 - The app sends the key only to claude.ai, and it refuses redirects to anywhere else.
 - Usage history is percentages and reset times only. It's saved on your Mac for 90 days and never uploaded.
 - Your Apple signing team is saved in `Config/Signing.local.xcconfig`, which git ignores.

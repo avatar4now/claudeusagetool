@@ -1,10 +1,16 @@
 import Foundation
 
-/// The usage limits the app shows, in display order.
-enum LimitKind: String, CaseIterable, Codable, Sendable {
+/// The usage limits the app shows, in display order: the 5-hour session, the weekly limit for all models, then weekly
+/// limits for single models or products (such as Fable), in the order Claude lists them.
+enum LimitKind: Hashable, Codable, Sendable {
     case fiveHour
     case weekly
-    case fableWeekly
+    /// A weekly limit for one model or product. The key is Claude's stable name for it, such as "fable"; the name is
+    /// its label, such as "Fable". Two limits with the same key are the same limit, even if the label changes.
+    case model(key: String, name: String)
+
+    /// Fable's weekly limit.
+    static let fableWeekly = LimitKind.model(key: "fable", name: "Fable")
 
     /// How long one window lasts. Model-specific weekly limits are assumed to last a week as well.
     var windowLength: TimeInterval {
@@ -16,7 +22,7 @@ enum LimitKind: String, CaseIterable, Codable, Sendable {
         switch self {
         case .fiveHour: return "5h"
         case .weekly: return "W"
-        case .fableWeekly: return "F"
+        case .model(_, let name): return name.first.map { String($0).uppercased() } ?? "M"
         }
     }
 
@@ -24,14 +30,86 @@ enum LimitKind: String, CaseIterable, Codable, Sendable {
         switch self {
         case .fiveHour: return "5-hour session"
         case .weekly: return "Weekly · all models"
-        case .fableWeekly: return "Weekly · Fable"
+        case .model(_, let name): return "Weekly · \(name)"
         }
+    }
+
+    /// The model or product's label, or nil for the two limits every plan has.
+    var modelName: String? {
+        if case .model(_, let name) = self { return name }
+        return nil
     }
 
     /// The limits to draw. Before there's a reading to go on, that's the two every plan has shown so far.
     static func visible(in snapshot: UsageSnapshot?) -> [LimitKind] {
         let reported = snapshot?.reportedLimits ?? []
         return reported.isEmpty ? [.fiveHour, .weekly] : reported
+    }
+
+    /// Up to `count` limits in their usual order, always including `keeping` (the one a headline shows),
+    /// and how many were left out, so a small space can say so instead of dropping them silently.
+    static func pick(_ kinds: [LimitKind], count: Int, keeping: LimitKind?) -> (shown: [LimitKind], hidden: Int) {
+        guard count > 0 else { return ([], kinds.count) }
+        var shown = Array(kinds.prefix(count))
+        if let keeping, kinds.contains(keeping), !shown.contains(keeping) {
+            shown[shown.count - 1] = keeping
+        }
+        return (shown, kinds.count - shown.count)
+    }
+
+    // MARK: Identity and saving
+
+    /// A stable text form for settings: "fiveHour", "weekly", or "model:" and the key.
+    var rawValue: String {
+        switch self {
+        case .fiveHour: return "fiveHour"
+        case .weekly: return "weekly"
+        case .model(let key, _): return "model:\(key)"
+        }
+    }
+
+    /// Reads the text form back. A model's label isn't saved, so it's made from the key until a reading names it.
+    /// "fableWeekly" is how versions before 1.8 saved Fable.
+    init?(rawValue: String) {
+        switch rawValue {
+        case "fiveHour": self = .fiveHour
+        case "weekly": self = .weekly
+        case "fableWeekly": self = .fableWeekly
+        default:
+            guard rawValue.hasPrefix("model:") else { return nil }
+            let key = String(rawValue.dropFirst("model:".count))
+            guard !key.isEmpty else { return nil }
+            self = .model(key: key, name: Self.name(fromKey: key))
+        }
+    }
+
+    /// "claude_design" becomes "Claude design".
+    static func name(fromKey key: String) -> String {
+        let words = key.replacingOccurrences(of: "_", with: " ")
+        return words.prefix(1).uppercased() + words.dropFirst()
+    }
+
+    /// A key made from a label, for a limit that arrives without one: "Sonnet 5" becomes "sonnet_5".
+    static func key(fromName name: String) -> String {
+        let parts = name.lowercased().split { !$0.isLetter && !$0.isNumber }
+        return parts.joined(separator: "_")
+    }
+
+    static func == (lhs: LimitKind, rhs: LimitKind) -> Bool { lhs.rawValue == rhs.rawValue }
+
+    func hash(into hasher: inout Hasher) { hasher.combine(rawValue) }
+
+    init(from decoder: Decoder) throws {
+        let text = try decoder.singleValueContainer().decode(String.self)
+        guard let kind = LimitKind(rawValue: text) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown limit \(text)"))
+        }
+        self = kind
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
     }
 }
 
@@ -40,21 +118,26 @@ extension UsageSnapshot {
     /// such as the 5-hour limit on a verified Ultra plan. A limit with a reset time but an unreadable percent stays,
     /// so it can't vanish at the moment it matters most.
     var reportedLimits: [LimitKind] {
-        LimitKind.allCases.filter { percent(for: $0) != nil || resetsAt(for: $0) != nil }
+        allLimits.filter { percent(for: $0) != nil || resetsAt(for: $0) != nil }
+    }
+
+    /// Every limit the reading mentions, reported or not, in display order.
+    var allLimits: [LimitKind] {
+        [.fiveHour, .weekly] + modelLimits.map { .model(key: $0.key, name: $0.name) }
     }
 
     /// Says why the 5-hour limit is gone, so it doesn't look like the app lost it.
     var missingLimitNote: String? {
         let limits = reportedLimits
         guard !limits.isEmpty, !limits.contains(.fiveHour) else { return nil }
-        return "Claude isn't reporting a 5-hour limit for this account."
+        return "No 5-hour limit on this plan."
     }
 
     func percent(for limit: LimitKind) -> Double? {
         switch limit {
         case .fiveHour: return fiveHourPercent
         case .weekly: return weeklyPercent
-        case .fableWeekly: return fableWeeklyPercent
+        case .model(let key, _): return modelLimit(key)?.percent
         }
     }
 
@@ -62,8 +145,12 @@ extension UsageSnapshot {
         switch limit {
         case .fiveHour: return fiveHourResetsAt
         case .weekly: return weeklyResetsAt
-        case .fableWeekly: return fableWeeklyResetsAt
+        case .model(let key, _): return modelLimit(key)?.resetsAt
         }
+    }
+
+    func modelLimit(_ key: String) -> ModelLimit? {
+        modelLimits.first { $0.key == key }
     }
 }
 
@@ -76,7 +163,7 @@ enum PaceStatus: Equatable, Sendable {
 
     var label: String {
         switch self {
-        case .onPace: return "On pace"
+        case .onPace: return "Even pace so far"
         case .ahead(let points): return "\(points) pts ahead of pace"
         case .under(let points): return "\(points) pts under pace"
         }
@@ -118,28 +205,51 @@ enum Pace {
 
 // MARK: - Menu bar headline
 
-enum MenuBarMetric: String, CaseIterable, Sendable {
+/// Which limit the menu bar shows: the one closest to full, or one picked in Settings.
+enum MenuBarMetric: Hashable, Sendable {
     case auto
-    case fiveHour
-    case weekly
-    case fableWeekly
+    case limit(LimitKind)
+
+    static let fiveHour = MenuBarMetric.limit(.fiveHour)
+    static let weekly = MenuBarMetric.limit(.weekly)
+    static let fableWeekly = MenuBarMetric.limit(.fableWeekly)
 
     var title: String {
         switch self {
         case .auto: return "Closest to full"
-        case .fiveHour: return "5-hour session"
-        case .weekly: return "Weekly · all models"
-        case .fableWeekly: return "Weekly · Fable"
+        case .limit(let kind): return kind.title
         }
     }
 
     var limit: LimitKind? {
+        if case .limit(let kind) = self { return kind }
+        return nil
+    }
+
+    /// How the choice is saved: "auto", or the limit's text form. Versions before 1.8 saved Fable as "fableWeekly".
+    var rawValue: String {
         switch self {
-        case .auto: return nil
-        case .fiveHour: return .fiveHour
-        case .weekly: return .weekly
-        case .fableWeekly: return .fableWeekly
+        case .auto: return "auto"
+        case .limit(let kind): return kind.rawValue
         }
+    }
+
+    init?(rawValue: String) {
+        if rawValue == "auto" {
+            self = .auto
+        } else if let kind = LimitKind(rawValue: rawValue) {
+            self = .limit(kind)
+        } else {
+            return nil
+        }
+    }
+
+    /// The menu's choices: closest to full, each limit the account has, and the current choice even when the account
+    /// no longer reports it, so the picker never loses its selection.
+    static func choices(for snapshot: UsageSnapshot?, keeping current: MenuBarMetric) -> [MenuBarMetric] {
+        var choices: [MenuBarMetric] = [.auto] + LimitKind.visible(in: snapshot).map { .limit($0) }
+        if !choices.contains(current) { choices.append(current) }
+        return choices
     }
 }
 
@@ -210,11 +320,12 @@ struct Headline: Equatable, Sendable {
                      warningAt: Double = hiddenWarningThreshold) -> Headline {
         let empty = Headline(limit: nil, text: "—", hiddenWarningLimits: [], awaitingReset: false, warningAt: warningAt)
         guard let snapshot else { return empty }
-        let reported = LimitKind.allCases.compactMap { kind in snapshot.percent(for: kind).map { (kind, $0) } }
+        let reported = snapshot.allLimits.compactMap { kind in snapshot.percent(for: kind).map { (kind, $0) } }
         let current = reported.filter { !ResetBoundary.isAwaitingReset(snapshot.resetsAt(for: $0.0), now: now) }
         let shown: LimitKind?
-        if let fixed = metric.limit, snapshot.reportedLimits.contains(fixed) {
-            shown = fixed
+        // The reading's own copy of a chosen limit carries the name Claude uses for it now.
+        if let fixed = metric.limit, let match = snapshot.reportedLimits.first(where: { $0 == fixed }) {
+            shown = match
         } else {
             shown = highest(current.isEmpty ? reported : current)
         }
@@ -265,6 +376,8 @@ struct LimitDisplay: Equatable, Sendable {
     let resetText: String?
     /// The chosen look: colors, used or left, and pace marks.
     var appearance: Appearance = .standard
+    /// The limit is used up and usage credits are paying for more.
+    var usingCredits = false
 
     /// "94%" or "6% left".
     var percentText: String { appearance.percentText(percent) }
@@ -274,6 +387,23 @@ struct LimitDisplay: Equatable, Sendable {
     var tint: RGB? { appearance.color(percent: percent.map(Double.init), pace: pace) }
     /// How much of a bar or ring to fill.
     var barFraction: Double { percent.map(appearance.barFraction) ?? 0 }
+    /// At or past the red level, which every view marks with words and an icon as well as color.
+    var isPastWarning: Bool { (percent ?? 0) >= appearance.redAt }
+
+    /// Words for a warning, so it never rests on color alone.
+    var warningText: String? {
+        guard let percent, isPastWarning else { return nil }
+        if usingCredits { return "Using credits" }
+        return percent >= 100 ? "Limit reached" : "Near the limit"
+    }
+
+    /// The number as VoiceOver reads it, with any warning: "93 percent used, near the limit".
+    var accessibilityValue: String {
+        guard let percent else { return "not reported" }
+        let number = "\(appearance.shownPercent(percent)) percent \(appearance.numberCaption)"
+        return warningText.map { "\(number), \($0.prefix(1).lowercased() + $0.dropFirst())" } ?? number
+    }
+
     /// Where to draw the even-pace tick, or nil when pace is unknown or pace marks are turned off.
     var paceMarkFraction: Double? {
         guard appearance.showPaceGuides, let pace else { return nil }
@@ -291,8 +421,28 @@ struct LimitDisplay: Equatable, Sendable {
         let resetText = awaiting
             ? "Awaiting reset"
             : UsageFormatting.resetPhrase(until: resetsAt, now: now, style: appearance.resetStyle, calendar: calendar, locale: locale)
+        let usingCredits = !awaiting && (percent ?? 0) >= 100 && snapshot?.credits?.isEnabled == true
         return LimitDisplay(kind: kind, percent: UsageFormatting.wholePercent(percent), resetsAt: resetsAt,
-                            awaitingReset: awaiting, pace: pace, resetText: resetText, appearance: appearance)
+                            awaitingReset: awaiting, pace: pace, resetText: resetText, appearance: appearance,
+                            usingCredits: usingCredits)
+    }
+}
+
+// MARK: - The line under a limit
+
+/// The short line under a limit in the panel and on dashboard cards: the reset, then either the forecast's warning or
+/// how usage compares with an even pace. A warning from the forecast wins, so the two never disagree.
+enum GlanceNote {
+    static func detail(_ display: LimitDisplay, forecast: ForecastOutcome?, credits: UsageCredits?, now: Date,
+                       calendar: Calendar = .current, locale: Locale = .current) -> String {
+        var parts = [display.resetText].compactMap { $0 }
+        if case .forecast(let projection) = forecast, let runsOutAt = projection.runsOutAt {
+            let when = UsageFormatting.moment(runsOutAt, now: now, calendar: calendar, locale: locale)
+            parts.append(credits?.isEnabled == true ? "Credits start around \(when)" : "Runs out around \(when)")
+        } else if let pace = display.pace?.status.label {
+            parts.append(pace)
+        }
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -312,7 +462,7 @@ enum ResetBoundary {
     /// Distinct reset times between now and the next reload, where the widget should redraw.
     static func entryDates(for snapshot: UsageSnapshot?, now: Date, before end: Date) -> [Date] {
         guard let snapshot else { return [] }
-        let dates = LimitKind.allCases.compactMap { snapshot.resetsAt(for: $0) }.filter { $0 > now && $0 < end }
+        let dates = snapshot.allLimits.compactMap { snapshot.resetsAt(for: $0) }.filter { $0 > now && $0 < end }
         return Array(Set(dates)).sorted()
     }
 }

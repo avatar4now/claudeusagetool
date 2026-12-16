@@ -25,6 +25,12 @@ enum HistoryRange: String, CaseIterable, Identifiable {
     }
 }
 
+/// An account the dashboard can switch to.
+struct DashboardAccountChoice: Identifiable, Hashable {
+    let id: String
+    let name: String
+}
+
 /// The app's main window: current limits, a forecast, then charts built from the saved history.
 struct DashboardContent: View {
     let snapshot: UsageSnapshot?
@@ -45,6 +51,9 @@ struct DashboardContent: View {
     var onRefresh: () -> Void = {}
     var onOpenSettings: () -> Void = {}
     var onCustomize: () -> Void = {}
+    /// Every account, when there's more than one, so the header can switch between them.
+    var accounts: [DashboardAccountChoice] = []
+    var selectedAccount: Binding<String>? = nil
     /// Off only for image previews, which can't draw scroll views.
     var scrolls = true
 
@@ -54,8 +63,17 @@ struct DashboardContent: View {
         snapshot != nil && Freshness.isStale(fetchedAt: lastSuccessAt, refreshSeconds: refreshSeconds, now: now)
     }
 
-    private var hasFable: Bool {
-        snapshot?.fableWeeklyPercent != nil || samples.contains { $0.fable != nil }
+    /// Weekly limits for single models, from the current reading and the saved history, in the server's order.
+    private var modelKinds: [LimitKind] {
+        var kinds = snapshot?.reportedLimits.filter { $0.modelName != nil } ?? []
+        for kind in UsageHistoryAnalysis.modelLimits(in: samples) where !kinds.contains(kind) {
+            kinds.append(kind)
+        }
+        return kinds
+    }
+
+    private var chartSeries: [ChartSeries] {
+        ChartSeries.series(for: [.weekly] + modelKinds, palette: palette)
     }
 
     /// The limits with a card: the ones this account has.
@@ -88,14 +106,21 @@ struct DashboardContent: View {
             problems
             // Before an account is connected there's nothing to show here, so the setup card stands alone.
             if !needsSetup {
-                HStack(alignment: .top, spacing: 14) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 270), spacing: 14, alignment: .top)], spacing: 14) {
                     ForEach(visibleLimits, id: \.self) { kind in
                         if let display = displays[kind] {
-                            DashboardLimitCard(display: display, dimmed: isStale,
+                            DashboardLimitCard(display: display,
+                                               detail: GlanceNote.detail(display, forecast: outcomes[kind],
+                                                                         credits: snapshot?.credits, now: now,
+                                                                         calendar: calendar),
                                                trend: UsageHistoryAnalysis.currentWindow(samples, kind: kind,
                                                                                          resetsAt: snapshot?.resetsAt(for: kind), now: now),
-                                               seriesColor: palette.series(for: kind).color)
+                                               seriesColor: chartSeries.first { $0.kind == kind }?.color
+                                                   ?? palette.seriesColors(for: [kind])[kind]?.color ?? .gray)
                         }
+                    }
+                    if let credits = snapshot?.credits {
+                        CreditsCard(credits: credits, appearance: appearance)
                     }
                 }
                 if let note = snapshot?.missingLimitNote {
@@ -104,7 +129,8 @@ struct DashboardContent: View {
                         .foregroundStyle(.secondary)
                 }
                 ForecastCard(rows: visibleLimits.map { kind in
-                    ForecastRow.make(outcomes[kind] ?? .unavailable, kind: kind, now: now, calendar: calendar)
+                    ForecastRow.make(outcomes[kind] ?? .unavailable, kind: kind, now: now, credits: snapshot?.credits,
+                                     calendar: calendar)
                 }, palette: palette)
             }
             dailyCard(days: days)
@@ -126,11 +152,18 @@ struct DashboardContent: View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text("Claude Usage")
                 .font(.largeTitle.bold())
+            if accounts.count > 1, let selectedAccount {
+                Picker("Account", selection: selectedAccount) {
+                    ForEach(accounts) { Text($0.name).tag($0.id) }
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
             if isRefreshing {
                 ProgressView().controlSize(.small)
-            } else if let lastSuccessAt {
-                Text("\(isStale ? "Data from" : "Updated") \(lastSuccessAt.formatted(date: .omitted, time: .shortened))")
-                    .foregroundStyle(isStale ? Color.orange : Color.secondary)
+            } else {
+                UpdatedLabel(lastSuccessAt: lastSuccessAt, hasNumbers: snapshot != nil, refreshSeconds: refreshSeconds, now: now)
+                    .font(.body)
             }
             Spacer()
             Button(action: onCustomize) { Label("Customize", systemImage: "paintpalette") }
@@ -165,12 +198,19 @@ struct DashboardContent: View {
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.accentColor.opacity(0.08)))
         }
         if let cooldown, cooldown.until > now {
-            Label("Rate limited. Next try at \(cooldown.until.formatted(date: .omitted, time: .shortened)).", systemImage: "hourglass")
-                .foregroundStyle(.orange)
+            ProblemLine(text: "Rate limited. Next try at \(cooldown.until.formatted(date: .omitted, time: .shortened)).",
+                        symbol: "hourglass")
+                .font(.body)
         }
         if let error, !needsSetup, !(cooldown.map { $0.until > now } ?? false && error.isRateLimited) {
-            Label(error.message, systemImage: ProblemCause(error).symbol)
-                .foregroundStyle(.orange)
+            let cause = ProblemCause(error)
+            HStack(spacing: 10) {
+                ProblemLine(text: error.message, symbol: cause.symbol)
+                    .font(.body)
+                if cause == .signIn || cause == .setup {
+                    Button(cause == .signIn ? "Paste a New Key…" : "Finish Setup…", action: onSetUp)
+                }
+            }
         }
     }
 
@@ -194,10 +234,10 @@ struct DashboardContent: View {
                 EmptyHistory(isHistoryEnabled: isHistoryEnabled)
                     .frame(height: 220)
             } else {
-                DailyUsageChart(days: days, showFable: hasFable, calendar: calendar, palette: palette,
+                DailyUsageChart(days: days, series: chartSeries, calendar: calendar, palette: palette,
                                 resets: UsageHistoryAnalysis.weeklyResets(samples, from: days.first?.day ?? now, to: now))
                     .frame(height: 230)
-                DailyStats(days: days, showFable: hasFable, showFiveHour: visibleLimits.contains(.fiveHour),
+                DailyStats(days: days, showFiveHour: visibleLimits.contains(.fiveHour),
                            firstReading: samples.first?.at, rangeStart: days.first?.day)
             }
         }
@@ -210,9 +250,10 @@ struct DashboardContent: View {
             if let week = UsageHistoryAnalysis.currentWeek(samples, now: now), !week.points.isEmpty {
                 CardTitle("This week", systemImage: "calendar",
                           caption: "Resets \(week.end.formatted(.dateTime.weekday(.abbreviated).hour().minute()))")
-                WeekChart(week: week, showFable: hasFable, now: now, appearance: appearance,
-                          weeklyProjection: projection(forecasts[.weekly], within: week),
-                          fableProjection: projection(forecasts[.fableWeekly], within: week))
+                WeekChart(week: week, series: chartSeries, now: now, appearance: appearance,
+                          projections: Dictionary(uniqueKeysWithValues: chartSeries.map {
+                              ($0.kind, projection(forecasts[$0.kind], within: week))
+                          }))
                     .frame(height: 210)
             } else {
                 CardTitle("This week", systemImage: "calendar", caption: nil)
@@ -272,7 +313,7 @@ struct DashboardContent: View {
             Spacer()
         }
         .font(.caption)
-        .foregroundStyle(.tertiary)
+        .foregroundStyle(.secondary)
     }
 }
 
@@ -335,10 +376,11 @@ private struct TitleWithTintedIcon: LabelStyle {
     }
 }
 
-/// One current limit: a ring with the number inside, when it resets, the pace, and a trend line for this window.
+/// One current limit: a ring with the number inside, when it resets, where it's heading, and a trend line for this window.
 struct DashboardLimitCard: View {
     let display: LimitDisplay
-    let dimmed: Bool
+    /// The reset, then the forecast's warning or the pace.
+    var detail: String = ""
     var trend: [SeriesPoint] = []
     /// The limit's color in the charts below, shown as a small dot so the two are easy to match.
     var seriesColor: Color = .secondary
@@ -350,12 +392,14 @@ struct DashboardLimitCard: View {
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
             ZStack {
-                UsageRingTrack(display: display, lineWidth: 9)
+                // The ring wears the limit's chart color, like the dot and the sparkline; the warning label below
+                // says when it's getting full.
+                UsageRingTrack(display: display, lineWidth: 9, tint: seriesColor)
                 VStack(spacing: -1) {
+                    // The ring carries the color; the number stays in the text color so it's always readable.
                     Text(display.numberText)
                         .font(.system(size: 26, weight: .heavy, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(display.color)
                         .minimumScaleFactor(0.6)
                         .contentTransition(.numericText(value: Double(display.percent ?? 0)))
                         .animation(.snappy, value: display.percent)
@@ -376,17 +420,22 @@ struct DashboardLimitCard: View {
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                 }
-                Text(display.resetText ?? " ")
+                if let warning = display.warningText {
+                    Label {
+                        Text(warning).fontWeight(.semibold)
+                    } icon: {
+                        Image(systemName: display.usingCredits ? "creditcard.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(display.color)
+                    }
+                    .font(.caption)
+                }
+                Text(detail.isEmpty ? " " : detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                Text(display.pace?.status.label ?? " ")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let windowStart, let end = display.resetsAt, trend.count > 1 {
-                    Sparkline(points: trend, start: windowStart, end: end, color: display.color,
+                    Sparkline(points: trend, start: windowStart, end: end, color: seriesColor,
                               showsLeft: display.appearance.numbers == .left, shaded: display.appearance.shadeCharts)
                         .frame(height: 26)
                         .padding(.top, 2)
@@ -406,22 +455,49 @@ struct DashboardLimitCard: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.06))
         )
-        .opacity(dimmed || display.awaitingReset ? 0.6 : 1)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityText)
+        .accessibilityLabel("\(display.kind.title), \(display.accessibilityValue)" + (detail.isEmpty ? "" : ", \(detail)"))
     }
+}
 
-    private var accessibilityText: String {
-        var parts = [display.kind.title]
-        if display.percent == nil {
-            parts.append("not reported")
-        } else {
-            parts.append(display.percentText.replacingOccurrences(of: "%", with: " percent")
-                         + (display.appearance.numbers == .used ? " used" : ""))
+/// Usage credits: what they've cost this billing period, and whether they'll pay once a limit runs out.
+struct CreditsCard: View {
+    let credits: UsageCredits
+    let appearance: Appearance
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "creditcard")
+                    .foregroundStyle(.secondary)
+                    .imageScale(.small)
+                Text("Usage credits")
+                    .font(.subheadline.weight(.semibold))
+            }
+            Text(credits.amountText())
+                .font(.system(size: 26, weight: .heavy, design: .rounded))
+            if let capPercent = credits.capPercent {
+                UsageProgressBar(fraction: capPercent / 100,
+                                 tint: credits.capTint(appearance: appearance)?.color ?? Color.primary.opacity(0.45),
+                                 height: 6)
+            }
+            Text(credits.detailText())
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        if let reset = display.resetText { parts.append(reset) }
-        if let pace = display.pace { parts.append(pace.status.label) }
-        return parts.joined(separator: ", ")
+        .padding(14)
+        .frame(maxWidth: .infinity, minHeight: 116, alignment: .topLeading)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.primary.opacity(0.045))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06))
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Usage credits, \(credits.amountText()), \(credits.detailText())")
     }
 }
 
@@ -465,7 +541,7 @@ struct ForecastRowView: View {
                 if let basis = row.basis {
                     Text(basis)
                         .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -485,21 +561,36 @@ struct ForecastChip: View {
     private var color: Color {
         switch status {
         case .runsOut, .limitReached: return palette.alert.color
-        case .cuttingItClose: return palette.caution.color
+        case .cuttingItClose, .creditsAhead, .usingCredits: return palette.caution.color
         case .shouldLast: return palette.calm.color
         case .tooEarly, .noUsageYet, .unavailable: return .secondary
         }
     }
 
+    /// A symbol as well as a color, so the status reads without color.
+    private var symbol: String? {
+        switch status {
+        case .runsOut, .limitReached: return "exclamationmark.triangle.fill"
+        case .cuttingItClose: return "exclamationmark.circle.fill"
+        case .creditsAhead, .usingCredits: return "creditcard.fill"
+        case .shouldLast: return "checkmark.circle.fill"
+        case .tooEarly, .noUsageYet, .unavailable: return nil
+        }
+    }
+
     var body: some View {
-        Text(status.title)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(color)
-            .lineLimit(1)
-            .fixedSize()
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(Capsule().fill(color.opacity(0.15)))
+        // The chip's fill carries the color; its words stay in the text color.
+        Label {
+            Text(status.title)
+        } icon: {
+            if let symbol { Image(systemName: symbol).foregroundStyle(color) }
+        }
+        .font(.caption.weight(.semibold))
+        .lineLimit(1)
+        .fixedSize()
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(Capsule().fill(color.opacity(0.15)))
     }
 }
 
@@ -510,48 +601,54 @@ struct EmptyHistory: View {
         VStack(spacing: 6) {
             Image(systemName: "chart.bar.xaxis")
                 .font(.title)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
             Text(isHistoryEnabled ? "This fills in as readings come in." : "Usage history is turned off in Settings.")
                 .foregroundStyle(.secondary)
             if isHistoryEnabled {
                 Text("The app saves a reading every few minutes while it runs.")
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity)
     }
 }
 
+/// One plain sentence about the range, instead of a row of number tiles.
 struct DailyStats: View {
     let days: [DailyUsage]
-    let showFable: Bool
     /// Off once the account has no 5-hour limit, unless sessions in the range still count toward the total.
     var showFiveHour = true
     let firstReading: Date?
     let rangeStart: Date?
 
-    var body: some View {
+    private var summary: String {
         let tracked = days.filter(\.hasReadings)
-        let busiest = tracked.filter { $0.weeklyPoints > 0 }.max { $0.weeklyPoints < $1.weeklyPoints }
-        let averageWeekly = tracked.isEmpty ? 0 : tracked.map(\.weeklyPoints).reduce(0, +) / Double(tracked.count)
+        guard !tracked.isEmpty else { return "No readings in this range yet." }
+        let average = tracked.map(\.weeklyPoints).reduce(0, +) / Double(tracked.count)
+        var parts = ["\(tracked.count) \(tracked.count == 1 ? "day" : "days") with readings",
+                     "all models averaged \(Int(average.rounded())) pts a day"]
+        if let busiest = tracked.filter({ $0.weeklyPoints > 0 }).max(by: { $0.weeklyPoints < $1.weeklyPoints }) {
+            parts.append("busiest was \(busiest.day.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())) "
+                         + "at \(Int(busiest.weeklyPoints.rounded())) pts")
+        }
         let sessions = days.map(\.fiveHourSessionsOverNinety).reduce(0, +)
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 28) {
-                Stat(title: "Days with readings", value: "\(tracked.count)")
-                Stat(title: "Average per day", value: String(format: "%.0f pts", averageWeekly))
-                Stat(title: "Busiest day", value: busiest.map { "\($0.day.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())) · \(Int($0.weeklyPoints)) pts" } ?? "—")
-                if showFable {
-                    Stat(title: "Fable used", value: String(format: "%.0f pts", days.map(\.fablePoints).reduce(0, +)))
-                }
-                if showFiveHour || sessions > 0 {
-                    Stat(title: "5-hour sessions at 90%+", value: "\(sessions)")
-                }
-            }
+        if showFiveHour || sessions > 0 {
+            parts.append(sessions == 1 ? "1 five-hour session reached 90%" : "\(sessions) five-hour sessions reached 90%")
+        }
+        return parts.joined(separator: " · ") + "."
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(summary)
+                .font(.callout)
+                .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
             if let firstReading, let rangeStart, firstReading > rangeStart {
                 Text("History started \(firstReading.formatted(date: .abbreviated, time: .omitted)); earlier days have no readings. Usage from while the app was closed counts on the next day it ran.")
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
             }
         }
     }

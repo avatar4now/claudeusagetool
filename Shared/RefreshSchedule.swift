@@ -131,7 +131,7 @@ enum RefreshSchedule {
     private static func earliestResetConfirmation(in snapshot: UsageSnapshot?, after now: Date, before limit: Date) -> Date {
         var next = limit
         guard let snapshot else { return next }
-        for kind in LimitKind.allCases {
+        for kind in snapshot.allLimits {
             guard let reset = snapshot.resetsAt(for: kind) else { continue }
             let confirm = reset.addingTimeInterval(ResetBoundary.confirmationDelay)
             if confirm > now, confirm < next { next = confirm }

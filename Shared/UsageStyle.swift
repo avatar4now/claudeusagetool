@@ -57,9 +57,11 @@ struct UsageProgressBar: View {
 }
 
 /// A ring that fills like a usage bar, with a tick where an even pace would be. Callers put their own text inside.
+/// The dashboard passes the limit's chart color as `tint`, so color there always says which limit it is.
 struct UsageRingTrack: View {
     let display: LimitDisplay
     var lineWidth: CGFloat = 6
+    var tint: Color? = nil
 
     var body: some View {
         GeometryReader { geo in
@@ -73,7 +75,7 @@ struct UsageRingTrack: View {
                     Circle()
                         .inset(by: lineWidth / 2)
                         .trim(from: 0, to: CGFloat(min(max(display.barFraction, 0), 1)))
-                        .stroke(display.color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                        .stroke(tint ?? display.color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                 }
                 if let pace = display.paceMarkFraction {

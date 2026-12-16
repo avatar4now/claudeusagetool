@@ -26,6 +26,17 @@ struct SettingsView: View {
     @State private var isChecking = false
     @State private var confirmingClearHistory = false
     @State private var historySummary = ""
+    /// The account whose credentials the fields show. Empty means the main account. Saved, so a click on a widget
+    /// with a problem can open Settings on that widget's account.
+    @AppStorage("settingsAccount") private var editingAccountID = ""
+    @State private var renaming: AccountMonitor?
+    @State private var newName = ""
+    @State private var removing: AccountMonitor?
+    @ObservedObject private var alertCenter = AlertCenter.shared
+
+    /// The account being edited, or the main one when it's gone.
+    private var editingAccount: AccountMonitor? { monitor.account(editingAccountID) ?? monitor.main }
+    private var editingStore: AccountCredentialStore { editingAccount?.store ?? monitor.store }
 
     private static let organizationsURL = URL(string: "https://claude.ai/api/organizations")!
 
@@ -61,7 +72,32 @@ struct SettingsView: View {
         }
         .onChange(of: monitor.historyRevision) { updateHistorySummary() }
         // Setup can save new credentials while this window is open; show them, so Save can't bring back old ones.
-        .onChange(of: monitor.credentialsRevision) { loadConfig() }
+        .onChange(of: editingAccount?.credentialsRevision) { loadConfig() }
+        .onChange(of: editingAccountID) {
+            statusMessage = ""
+            loadConfig()
+        }
+        .onChange(of: monitor.accounts.map(\.id)) {
+            if monitor.account(editingAccountID) == nil { editingAccountID = "" }
+        }
+        .alert("Rename Account", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Name", text: $newName)
+            Button("Rename") {
+                if let renaming { monitor.renameAccount(renaming.id, to: newName) }
+                renaming = nil
+            }
+            Button("Cancel", role: .cancel) { renaming = nil }
+        }
+        .confirmationDialog("Remove \u{201C}\(removing?.name ?? "")\u{201D}?",
+                            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
+            Button("Remove Account", role: .destructive) {
+                if let removing { monitor.removeAccount(removing.id) }
+                removing = nil
+                editingAccountID = ""
+            }
+        } message: {
+            Text("Its saved key and usage history are deleted from this Mac, and widgets showing it switch to your main account. This can't be undone.")
+        }
         .onChange(of: sessionKey) { old, new in
             if new != loadedKey { paste.noteChange(from: old, to: new) }
         }
@@ -77,17 +113,31 @@ struct SettingsView: View {
                         .font(.title2)
                         .foregroundStyle(.tint)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Setting up or switching accounts?")
+                        Text("Setting up or adding accounts?")
                             .font(.headline)
                         Text("The setup assistant walks you through it and finds your organization for you.")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Set Up Assistant…") { openWindow(id: AppWindow.setup) }
+                    VStack(alignment: .trailing, spacing: 6) {
+                        Button("Set Up Assistant…") {
+                            monitor.beginReconnecting(editingAccount?.id)
+                            openWindow(id: AppWindow.setup)
+                        }
+                        Button("Add Another Account…") {
+                            monitor.beginAddingAccount()
+                            openWindow(id: AppWindow.setup)
+                        }
+                        .disabled(monitor.accounts.isEmpty)
+                    }
                 }
                 .padding(12)
                 .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+
+                if monitor.hasSeveralAccounts {
+                    accountList
+                }
 
                 GroupBox("Session Key (recommended)") {
                     VStack(alignment: .leading, spacing: 8) {
@@ -129,10 +179,14 @@ struct SettingsView: View {
                         if isChecking {
                             ProgressView()
                                 .controlSize(.small)
+                        } else {
+                            // The icon carries the color and the meaning; the words stay readable.
+                            Image(systemName: isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .foregroundStyle(isSuccess ? Color.green : Color.red)
                         }
                         Text(statusMessage)
                             .font(.caption)
-                            .foregroundStyle(isChecking ? Color.secondary : (isSuccess ? Color.green : Color.red))
+                            .foregroundStyle(isChecking ? Color.secondary : Color.primary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(.horizontal)
@@ -159,11 +213,77 @@ struct SettingsView: View {
                 }
 
                 Text("Stored in your login keychain. Only this app and its widget can read it.")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             .padding(24)
         }
+    }
+
+    /// Every account, with the one whose key is shown below picked out. Shown only when there's more than one.
+    private var accountList: some View {
+        GroupBox("Accounts") {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(monitor.accounts) { account in
+                    let isEditing = account.id == editingAccount?.id
+                    HStack(spacing: 10) {
+                        Image(systemName: isEditing ? "largecircle.fill.circle" : "circle")
+                            .foregroundStyle(isEditing ? Color.accentColor : Color.secondary)
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 6) {
+                                Text(account.name)
+                                if account.id == monitor.main?.id {
+                                    Text("Main")
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1)
+                                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+                                }
+                            }
+                            Text(accountStatus(account))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Menu {
+                            Button("Rename…") {
+                                newName = account.name
+                                renaming = account
+                            }
+                            Button("Make Main Account") { monitor.makeMainAccount(account.id) }
+                                .disabled(account.id == monitor.main?.id)
+                            Divider()
+                            Button("Remove…", role: .destructive) { removing = account }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .accessibilityLabel("Options for \(account.name)")
+                    }
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                    .onTapGesture { editingAccountID = account.id }
+                    .accessibilityAddTraits(isEditing ? [.isSelected, .isButton] : .isButton)
+                    if account.id != monitor.accounts.last?.id { Divider() }
+                }
+                Text("The menu bar and the Claude Usage widget follow the main account. To show another account on the desktop, add the Claude Usage for One Account widget, then right-click it and choose Edit Widget.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 6)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(8)
+        }
+    }
+
+    private func accountStatus(_ account: AccountMonitor) -> String {
+        if account.needsSetup { return "Not connected" }
+        if let error = account.error { return ProblemCause(error).title }
+        if let snapshot = account.snapshot {
+            return ConnectionSummary.metricsLine(snapshot)
+        }
+        return "Loading…"
     }
 
     /// Test Connection uses the saved credentials, so it can't speak for fields that differ from them.
@@ -187,6 +307,8 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            alertsSection
 
             Section {
                 LabeledContent("Show the dashboard") {
@@ -242,9 +364,70 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: Alerts
+
+    private static let firstWarningChoices = [50, 60, 70, 75, 80, 85, 90]
+    private static let secondWarningChoices = [90, 95, 98, 100]
+
+    private var alertsSection: some View {
+        let settings = monitor.alertSettings
+        func update(_ change: (inout AlertSettings) -> Void) {
+            var copy = settings
+            change(&copy)
+            monitor.setAlertSettings(copy)
+        }
+        // Two pickers stand in for the list of thresholds: the lowest is the first warning, the highest the second.
+        let first = settings.thresholds.count > 1 ? settings.thresholds.first : settings.thresholds.first.flatMap { $0 < 90 ? $0 : nil }
+        let second = settings.thresholds.count > 1 ? settings.thresholds.last : settings.thresholds.first.flatMap { $0 >= 90 ? $0 : nil }
+        return Section {
+            Toggle("Send alerts", isOn: Binding(get: { settings.isEnabled }, set: { value in update { $0.isEnabled = value } }))
+            Group {
+                Picker("First warning", selection: Binding(get: { first ?? 0 }, set: { value in
+                    update { $0.thresholds = [value, second ?? 0].filter { $0 > 0 } }
+                })) {
+                    Text("Off").tag(0)
+                    ForEach(Self.firstWarningChoices, id: \.self) { Text("At \($0)%").tag($0) }
+                }
+                Picker("Second warning", selection: Binding(get: { second ?? 0 }, set: { value in
+                    update { $0.thresholds = [first ?? 0, value].filter { $0 > 0 } }
+                })) {
+                    Text("Off").tag(0)
+                    ForEach(Self.secondWarningChoices, id: \.self) { Text("At \($0)%").tag($0) }
+                }
+                Toggle("When usage credits start paying", isOn: Binding(get: { settings.creditsStarted },
+                                                                       set: { value in update { $0.creditsStarted = value } }))
+                Toggle("When a limit past the first warning resets", isOn: Binding(get: { settings.limitReset },
+                                                                                  set: { value in update { $0.limitReset = value } }))
+            }
+            .disabled(!settings.isEnabled)
+            if alertCenter.isBlocked {
+                HStack {
+                    Label {
+                        Text("Notifications for this app are off in System Settings.")
+                    } icon: {
+                        Image(systemName: "bell.slash").foregroundStyle(.orange)
+                    }
+                    Spacer()
+                    Button("Open Notification Settings") { alertCenter.openSystemSettings() }
+                }
+                .font(.caption)
+            }
+            HStack {
+                Spacer()
+                Button("Send Test Alert") { alertCenter.sendTest() }
+            }
+        } header: {
+            Text("Alerts")
+        } footer: {
+            Text("Each alert comes once per limit window, for every account and model limit.")
+                .foregroundStyle(.secondary)
+        }
+        .task { await alertCenter.refreshPermission() }
+    }
+
     private func updateHistorySummary() {
-        let samples = monitor.history.load(now: Date())
-        if let first = samples.first {
+        let samples = monitor.accounts.flatMap { $0.history.load(now: Date()) }
+        if let first = samples.min(by: { $0.at < $1.at }) {
             historySummary = "\(samples.count) readings since \(first.at.formatted(date: .abbreviated, time: .omitted))"
         } else {
             historySummary = "No readings saved yet"
@@ -384,10 +567,10 @@ struct SettingsView: View {
     func saveConfig() {
         do {
             let outcome = try ConfigEditor.save(oauthToken: oauthToken, sessionKey: sessionKey,
-                                                organizationId: organizationId, store: monitor.store)
+                                                organizationId: organizationId, store: editingStore)
             logger.notice("Save: \(String(describing: outcome), privacy: .public)")
             loadConfig()
-            monitor.credentialsChanged()
+            monitor.credentialsChanged(for: editingStore.accountID)
             WidgetCenter.shared.reloadAllTimelines()
             switch outcome {
             case .saved:
@@ -396,7 +579,7 @@ struct SettingsView: View {
             case .cleared:
                 statusMessage = "Credentials removed from your keychain."
                 isSuccess = true
-                Task { await monitor.refresh(trigger: .manual) }
+                Task { await editingAccount?.refresh(trigger: .manual) }
             }
         } catch let error as ConfigValidationError {
             statusMessage = error.message
@@ -416,9 +599,10 @@ struct SettingsView: View {
     func checkConnection(afterSave: Bool) async {
         isChecking = true
         statusMessage = afterSave ? "Saved. Checking the connection…" : "Checking the connection…"
-        let result = await monitor.refresh(trigger: .connectionTest)
+        let account = editingAccount
+        let result = await account?.refresh(trigger: .connectionTest) ?? .failure(.noCredentials)
         var line = ConnectionSummary.message(for: result)
-        if case .failure(.rateLimited) = result, let until = monitor.cooldown?.until {
+        if case .failure(.rateLimited) = result, let until = account?.cooldown?.until {
             let prefix = afterSave ? "Saved. " : ""
             line = ConnectionSummary.Line(
                 text: "\(prefix)The usage service asked the app to wait. Next try at \(until.formatted(date: .omitted, time: .shortened)).",
@@ -432,7 +616,7 @@ struct SettingsView: View {
 
     func loadConfig() {
         do {
-            let config = try monitor.store.load() ?? WidgetConfig()
+            let config = try editingStore.load() ?? WidgetConfig()
             savedConfig = config
             oauthToken = config.oauthToken ?? ""
             loadedKey = config.sessionKey ?? ""

@@ -69,6 +69,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             && event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
     }
 
+    /// A click on the widget arrives as a claudeusage:// link.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for link in urls.compactMap({ AppLink(url: $0) }) {
+            Hotkeys.shared.open(link)
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Starting at login stays quiet: just the menu bar item, no dashboard window.
         guard launchedAsLoginItem else { return }

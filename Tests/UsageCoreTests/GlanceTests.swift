@@ -121,7 +121,7 @@ final class GlanceTests: XCTestCase {
         XCTAssertEqual(LimitKind.visible(in: UsageSnapshot(fiveHourPercent: 0, weeklyPercent: 9)), [.fiveHour, .weekly],
                        "0% is a reading, not a missing limit")
         XCTAssertEqual(LimitKind.visible(in: UsageSnapshot(fiveHourPercent: 1, weeklyPercent: 9, fableWeeklyPercent: 8)),
-                       LimitKind.allCases)
+                       [.fiveHour, .weekly, .fableWeekly])
     }
 
     func testVisibleLimitsFallBackToTheUsualPairWhenThereIsNothingToGoOn() {
@@ -136,7 +136,7 @@ final class GlanceTests: XCTestCase {
     }
 
     func testAMissingFiveHourLimitIsExplained() {
-        XCTAssertEqual(UsageSnapshot(weeklyPercent: 9).missingLimitNote, "Claude isn't reporting a 5-hour limit for this account.")
+        XCTAssertEqual(UsageSnapshot(weeklyPercent: 9).missingLimitNote, "No 5-hour limit on this plan.")
         XCTAssertNil(UsageSnapshot(fiveHourPercent: 1, weeklyPercent: 9).missingLimitNote)
         XCTAssertNil(UsageSnapshot().missingLimitNote, "with no numbers at all there's nothing to explain yet")
     }
@@ -161,7 +161,7 @@ final class GlanceTests: XCTestCase {
     }
 
     func testPaceLabels() {
-        XCTAssertEqual(PaceStatus.onPace.label, "On pace")
+        XCTAssertEqual(PaceStatus.onPace.label, "Even pace so far", "it describes the past; the forecast speaks for the future")
         XCTAssertEqual(PaceStatus.ahead(points: 12).label, "12 pts ahead of pace")
         XCTAssertEqual(PaceStatus.under(points: 8).label, "8 pts under pace")
     }

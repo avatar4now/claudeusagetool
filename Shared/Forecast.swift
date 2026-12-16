@@ -117,7 +117,7 @@ extension UsageSample {
         switch kind {
         case .fiveHour: return fiveHour
         case .weekly: return weekly
-        case .fableWeekly: return fable
+        case .model(let key, _): return models[key]?.value
         }
     }
 
@@ -125,7 +125,7 @@ extension UsageSample {
         switch kind {
         case .fiveHour: return fiveHourReset
         case .weekly: return weeklyReset
-        case .fableWeekly: return fableReset
+        case .model(let key, _): return models[key]?.reset
         }
     }
 }
@@ -154,6 +154,10 @@ enum ForecastStatus: Equatable, Sendable {
     case cuttingItClose
     case shouldLast
     case limitReached
+    /// The limit is used up and usage credits are paying for more.
+    case usingCredits
+    /// At this pace the limit runs out before it resets, and usage credits will take over.
+    case creditsAhead
     case tooEarly
     case noUsageYet
     case unavailable
@@ -176,12 +180,25 @@ enum ForecastStatus: Equatable, Sendable {
         }
     }
 
+    /// With usage credits on, running out means credits start paying rather than work stopping.
+    init(_ outcome: ForecastOutcome, credits: UsageCredits?) {
+        let status = ForecastStatus(outcome)
+        guard credits?.isEnabled == true else { self = status; return }
+        switch status {
+        case .limitReached: self = .usingCredits
+        case .runsOut: self = .creditsAhead
+        default: self = status
+        }
+    }
+
     var title: String {
         switch self {
         case .runsOut: return "Runs out before reset"
         case .cuttingItClose: return "Cutting it close"
         case .shouldLast: return "Should last"
         case .limitReached: return "Limit reached"
+        case .usingCredits: return "Using credits"
+        case .creditsAhead: return "Credits will start"
         case .tooEarly: return "Too early to tell"
         case .noUsageYet: return "No usage yet"
         case .unavailable: return "Not available"
@@ -208,9 +225,9 @@ struct ForecastRow: Equatable, Sendable {
         return parts.joined(separator: ", ") + "."
     }
 
-    static func make(_ outcome: ForecastOutcome, kind: LimitKind, now: Date,
+    static func make(_ outcome: ForecastOutcome, kind: LimitKind, now: Date, credits: UsageCredits? = nil,
                      calendar: Calendar = .current, locale: Locale = .current) -> ForecastRow {
-        let status = ForecastStatus(outcome)
+        let status = ForecastStatus(outcome, credits: credits)
 
         func moment(_ date: Date) -> String {
             UsageFormatting.moment(date, now: now, calendar: calendar, locale: locale)
@@ -224,14 +241,17 @@ struct ForecastRow: Equatable, Sendable {
             let headline: String
             if let runsOutAt = forecast.runsOutAt {
                 let gap = shortDuration(until: forecast.resetsAt, from: runsOutAt)
-                headline = "Reaches 100% around \(moment(runsOutAt)), \(gap) before it resets"
+                headline = status == .creditsAhead
+                    ? "Usage credits start around \(moment(runsOutAt)), \(gap) before it resets"
+                    : "Reaches 100% around \(moment(runsOutAt)), \(gap) before it resets"
             } else {
                 headline = "About \(Int(forecast.projectedAtReset.rounded()))% used when it resets \(resetMoment(forecast.resetsAt))"
             }
             return ForecastRow(kind: kind, status: status, headline: headline,
                                detail: budgetLine(forecast, now: now), basis: forecast.basis.text)
         case .limitReached(let resetsAt):
-            return ForecastRow(kind: kind, status: status, headline: "All of this limit is used",
+            let headline = status == .usingCredits ? "Usage credits are paying until this limit resets" : "All of this limit is used"
+            return ForecastRow(kind: kind, status: status, headline: headline,
                                detail: resetsAt.map { "Resets \(resetMoment($0))" }, basis: nil)
         case .tooEarly(let resetsAt):
             let starts = resetsAt.addingTimeInterval(-kind.windowLength + UsageForecast.minimumElapsed(for: kind))

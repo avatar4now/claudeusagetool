@@ -253,13 +253,89 @@ enum ClaudeEndpoints {
     }
 }
 
-struct UsageSnapshot: Codable, Equatable, Sendable {
+/// One weekly limit for a single model or product, as Claude lists it.
+struct ModelLimit: Codable, Equatable, Sendable {
+    /// Claude's stable name for the limit, such as "fable".
+    var key: String
+    /// Its label, such as "Fable".
+    var name: String
+    var percent: Double?
+    var resetsAt: Date?
+
+    init(key: String, name: String, percent: Double? = nil, resetsAt: Date? = nil) {
+        self.key = key
+        self.name = name
+        self.percent = percent
+        self.resetsAt = resetsAt
+    }
+}
+
+struct UsageSnapshot: Equatable, Sendable {
     var fiveHourPercent: Double?
     var fiveHourResetsAt: Date?
     var weeklyPercent: Double?
     var weeklyResetsAt: Date?
-    var fableWeeklyPercent: Double?
-    var fableWeeklyResetsAt: Date?
+    /// Weekly limits for single models or products, in the order Claude lists them.
+    var modelLimits: [ModelLimit]
+    /// Usage credits, for an account that has or had them.
+    var credits: UsageCredits?
+
+    /// The Fable arguments add Fable's weekly limit in front of the others.
+    init(fiveHourPercent: Double? = nil, fiveHourResetsAt: Date? = nil, weeklyPercent: Double? = nil,
+         weeklyResetsAt: Date? = nil, fableWeeklyPercent: Double? = nil, fableWeeklyResetsAt: Date? = nil,
+         modelLimits: [ModelLimit] = [], credits: UsageCredits? = nil) {
+        self.fiveHourPercent = fiveHourPercent
+        self.fiveHourResetsAt = fiveHourResetsAt
+        self.weeklyPercent = weeklyPercent
+        self.weeklyResetsAt = weeklyResetsAt
+        let fable = fableWeeklyPercent != nil || fableWeeklyResetsAt != nil
+            ? [ModelLimit(key: "fable", name: "Fable", percent: fableWeeklyPercent, resetsAt: fableWeeklyResetsAt)] : []
+        self.modelLimits = fable + modelLimits
+        self.credits = credits
+    }
+
+    /// Fable's weekly limit, if the account has one.
+    var fableWeeklyPercent: Double? { modelLimit("fable")?.percent }
+    var fableWeeklyResetsAt: Date? { modelLimit("fable")?.resetsAt }
+}
+
+extension UsageSnapshot: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case fiveHourPercent, fiveHourResetsAt, weeklyPercent, weeklyResetsAt, modelLimits, credits
+    }
+
+    /// How versions before 1.8 saved Fable's limit.
+    private enum LegacyKeys: String, CodingKey {
+        case fableWeeklyPercent, fableWeeklyResetsAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        fiveHourPercent = try container.decodeIfPresent(Double.self, forKey: .fiveHourPercent)
+        fiveHourResetsAt = try container.decodeIfPresent(Date.self, forKey: .fiveHourResetsAt)
+        weeklyPercent = try container.decodeIfPresent(Double.self, forKey: .weeklyPercent)
+        weeklyResetsAt = try container.decodeIfPresent(Date.self, forKey: .weeklyResetsAt)
+        if let limits = try container.decodeIfPresent([ModelLimit].self, forKey: .modelLimits) {
+            modelLimits = limits
+        } else {
+            let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+            let percent = try legacy.decodeIfPresent(Double.self, forKey: .fableWeeklyPercent)
+            let resetsAt = try legacy.decodeIfPresent(Date.self, forKey: .fableWeeklyResetsAt)
+            modelLimits = percent != nil || resetsAt != nil
+                ? [ModelLimit(key: "fable", name: "Fable", percent: percent, resetsAt: resetsAt)] : []
+        }
+        credits = try container.decodeIfPresent(UsageCredits.self, forKey: .credits)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(fiveHourPercent, forKey: .fiveHourPercent)
+        try container.encodeIfPresent(fiveHourResetsAt, forKey: .fiveHourResetsAt)
+        try container.encodeIfPresent(weeklyPercent, forKey: .weeklyPercent)
+        try container.encodeIfPresent(weeklyResetsAt, forKey: .weeklyResetsAt)
+        try container.encode(modelLimits, forKey: .modelLimits)
+        try container.encodeIfPresent(credits, forKey: .credits)
+    }
 }
 
 enum CredentialRoute: String, Codable, Equatable, Sendable {
@@ -284,29 +360,38 @@ enum UsageParser {
         }
         let fiveHour = json["five_hour"] as? [String: Any]
         let weekly = json["seven_day"] as? [String: Any]
-        let fable = fableWeeklyLimit(in: json["limits"])
         let snapshot = UsageSnapshot(fiveHourPercent: percent(fiveHour?["utilization"]),
                                      fiveHourResetsAt: resetDate(fiveHour?["resets_at"], now: now),
                                      weeklyPercent: percent(weekly?["utilization"]),
                                      weeklyResetsAt: resetDate(weekly?["resets_at"], now: now),
-                                     fableWeeklyPercent: percent(fable?["percent"]),
-                                     fableWeeklyResetsAt: resetDate(fable?["resets_at"], now: now))
-        guard snapshot.fiveHourPercent != nil || snapshot.weeklyPercent != nil || snapshot.fableWeeklyPercent != nil else {
+                                     modelLimits: modelLimits(in: json["limits"], now: now),
+                                     credits: UsageCredits.parse(spend: json["spend"], extraUsage: json["extra_usage"]))
+        guard snapshot.fiveHourPercent != nil || snapshot.weeklyPercent != nil
+                || snapshot.modelLimits.contains(where: { $0.percent != nil }) else {
             throw UsageError.invalidResponse
         }
         return snapshot
     }
 
-    /// Model-specific weekly limits arrive in a `limits` list as `{"kind":"weekly_scoped","percent":…,
-    /// "resets_at":…,"scope":{"model":{"display_name":"Fable"}}}`.
-    private static func fableWeeklyLimit(in limits: Any?) -> [String: Any]? {
-        (limits as? [[String: Any]])?.first { limit in
-            guard limit["kind"] as? String == "weekly_scoped",
-                  let scope = limit["scope"] as? [String: Any],
-                  let model = scope["model"] as? [String: Any],
-                  let name = model["display_name"] as? String else { return false }
-            return name.localizedCaseInsensitiveContains("fable")
+    /// Weekly limits for single models or products arrive in a `limits` list as `{"kind":"weekly_scoped",
+    /// "percent":56,"percent_precise":55.4,"resets_at":…,"scope_key":"fable","scope":{"model":{"display_name":"Fable"}}}`.
+    /// A product limit names itself under "surface" instead of "model". Claude Code says to classify rows by kind,
+    /// never by label, and to show them in the server's order.
+    private static func modelLimits(in limits: Any?, now: Date) -> [ModelLimit] {
+        var found: [ModelLimit] = []
+        for row in (limits as? [[String: Any]]) ?? [] where row["kind"] as? String == "weekly_scoped" {
+            let scope = row["scope"] as? [String: Any]
+            let label = ["model", "surface"].lazy
+                .compactMap { ((scope?[$0] as? [String: Any])?["display_name"] as? String)?.trimmedNonEmpty }
+                .first
+            let key = (row["scope_key"] as? String)?.trimmedNonEmpty ?? label.map { LimitKind.key(fromName: $0) }
+            guard let key, !key.isEmpty, !found.contains(where: { $0.key == key }) else { continue }
+            // percent is rounded for display; percent_precise is the real share.
+            found.append(ModelLimit(key: key, name: label ?? LimitKind.name(fromKey: key),
+                                    percent: percent(row["percent_precise"]) ?? percent(row["percent"]),
+                                    resetsAt: resetDate(row["resets_at"], now: now)))
         }
+        return found
     }
 
     /// A percentage from 0 to 100. Anything else is unknown, so a scale change can't masquerade as a real reading.
