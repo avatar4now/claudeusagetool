@@ -103,4 +103,4 @@ Releases hold source code only. Don't attach a built app, because its signature 
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Original work © 2026 Huan Ma.
+MIT. See [LICENSE](LICENSE). Original work © 2026 Huan Ma. Changes © 2026 avatar4now.
