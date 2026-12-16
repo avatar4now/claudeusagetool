@@ -103,11 +103,15 @@ struct DashboardContent: View {
             ($0, UsageForecast.make($0, snapshot: snapshot, samples: samples, now: now, isStale: isStale))
         })
         let days = UsageHistoryAnalysis.daily(samples, days: range.days, endingOn: now, calendar: calendar)
+        let pastWeeks = UsageHistoryAnalysis.pastWeeks(samples, kinds: chartSeries.map(\.kind), now: now)
         return VStack(alignment: .leading, spacing: 18) {
             header
             problems
             // Before an account is connected there's nothing to show here, so the setup card stands alone.
             if !needsSetup {
+                if isHistoryEnabled, let trend = UsageTrend.make(weeks: pastWeeks, outcome: outcomes[.weekly] ?? .unavailable) {
+                    UsageTrendLine(trend: trend)
+                }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 270), spacing: 14, alignment: .top)], spacing: 14) {
                     ForEach(visibleLimits, id: \.self) { kind in
                         if let display = displays[kind] {
@@ -136,8 +140,7 @@ struct DashboardContent: View {
                 }, palette: palette)
             }
             dailyCard(days: days)
-            PastWeeksCard(weeks: UsageHistoryAnalysis.pastWeeks(samples, kinds: chartSeries.map(\.kind), now: now),
-                          series: chartSeries, calendar: calendar, palette: palette,
+            PastWeeksCard(weeks: pastWeeks, series: chartSeries, calendar: calendar, palette: palette,
                           isHistoryEnabled: isHistoryEnabled, style: pastWeeksStyle)
             HStack(alignment: .top, spacing: 18) {
                 thisWeekCard(forecasts: outcomes)
@@ -215,6 +218,42 @@ struct DashboardContent: View {
                 if cause == .signIn || cause == .setup {
                     Button(cause == .signIn ? "Paste a New Key…" : "Finish Setup…", action: onSetUp)
                 }
+            }
+        }
+    }
+
+    // MARK: Trend
+
+    /// Not a card: it sums up the page, so it sits above the cards as plain text.
+    private struct UsageTrendLine: View {
+        let trend: UsageTrend
+
+        var body: some View {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.tint)
+                    .frame(width: 20)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(trend.headline)
+                        .font(.title3)
+                    if let detail = trend.detail {
+                        Text(detail)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+        }
+
+        private var symbol: String {
+            switch trend.direction {
+            case .up: return "arrow.up.right"
+            case .down: return "arrow.down.right"
+            case .steady: return "arrow.right"
+            case nil: return "chart.xyaxis.line"
             }
         }
     }
