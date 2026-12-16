@@ -56,6 +56,8 @@ struct DashboardContent: View {
     var selectedAccount: Binding<String>? = nil
     /// Off only for image previews, which can't draw scroll views.
     var scrolls = true
+    /// How the "Past weeks" card opens. The card remembers a change while the dashboard is open.
+    var pastWeeksStyle: PastWeeksStyle = .byWeek
 
     private var palette: Palette { appearance.palette }
 
@@ -134,6 +136,9 @@ struct DashboardContent: View {
                 }, palette: palette)
             }
             dailyCard(days: days)
+            PastWeeksCard(weeks: UsageHistoryAnalysis.pastWeeks(samples, kinds: chartSeries.map(\.kind), now: now),
+                          series: chartSeries, calendar: calendar, palette: palette,
+                          isHistoryEnabled: isHistoryEnabled, style: pastWeeksStyle)
             HStack(alignment: .top, spacing: 18) {
                 thisWeekCard(forecasts: outcomes)
                 if showsFiveHourCard {

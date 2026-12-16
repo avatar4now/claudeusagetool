@@ -37,7 +37,8 @@ final class AlertCenter: NSObject, ObservableObject {
                 let granted = try await center.requestAuthorization(options: [.alert, .sound])
                 logger.notice("Notification permission \(granted ? "granted" : "declined", privacy: .public)")
             } catch {
-                logger.error("Couldn't ask for notification permission")
+                // macOS also answers this way when the prompt was turned down or closed.
+                logger.error("Notification permission not given: \(error.localizedDescription, privacy: .public)")
             }
             await refreshPermission()
         }
